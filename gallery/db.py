@@ -142,7 +142,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
 
 DEFAULT_SETTINGS = {
     "auto_enabled": "1",
-    "vocab_threshold": "0.01",   # SigLIP probability; see ai/reports for calibration
+    "vocab_threshold": "0.01",   # SigLIP probability; see .ai/reports for calibration
     "max_auto_tags": "5",
     "learn_enabled": "1",
     "learn_min_examples": "3",
