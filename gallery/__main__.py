@@ -138,6 +138,7 @@ def _run(args) -> int:
     except KeyboardInterrupt:
         print("\nСпряно.")
     finally:
+        session.ended.set()
         url_file.unlink(missing_ok=True)
         httpd.server_close()
         session.cancel()

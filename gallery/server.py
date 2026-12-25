@@ -359,6 +359,8 @@ def make_handler(db_path: Path, thumbs: Path, session: Session):
                     return self._json({"ok": True, "root": root, "stats": stats})
                 if path == "/api/roots/remove":
                     db.remove_root(conn, body.get("path", ""))
+                    if body.get("path") == session.folder:
+                        session.folder = ""  # back to the start screen
                     kick(full=False)
                     return self._json({"ok": True})
                 if path == "/api/scan":

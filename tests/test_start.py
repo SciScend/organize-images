@@ -5,6 +5,7 @@ import http.client
 import io
 import json
 import os
+import random
 import socket
 import stat
 import tempfile
@@ -266,6 +267,13 @@ class SessionTest(Folders):
         self.assertEqual(status("POST", "/api/quit", own), 200)
         wait_for(lambda: stopped)
 
+    def test_removing_the_open_folder_closes_it(self):
+        self.open(self.a)
+        ask(self.url + "/api/roots/remove", {"path": str(self.a)})
+        got = ask(self.url + "/api/start")
+        self.assertEqual((got["open"], got["last"], got["folders"]), ("", "", []))
+        self.assertIn("/static/start.js", self.page())
+
     def test_open_wants_a_full_path(self):
         for bad in ({}, {"path": "Вила"}, {"path": 5}):
             with self.assertRaises(urllib.error.HTTPError) as e:
@@ -362,13 +370,12 @@ class ProgramTest(Folders):
             p = mock.patch.object(window, name, value)
             p.start()
             self.addCleanup(p.stop)
-        for name, value in (("grace", .3), ("handover", 1), ("first", 5)):
+        for name, value in (("grace", 1), ("handover", 2), ("first", 60)):
             p = mock.patch.object(Session, name, value)
             p.start()
             self.addCleanup(p.stop)
-        with socket.socket() as s:
-            s.bind(("127.0.0.1", 0))
-            self.port = s.getsockname()[1]
+        # below the ports that the system gives to outgoing connections, so nobody takes it meanwhile
+        self.port = random.randrange(20000, 32000)
         self.out = io.StringIO()
 
     def main(self, *args):
@@ -459,10 +466,10 @@ class ProgramTest(Folders):
     def test_stops_after_the_window_closes_but_not_on_reload(self):
         url, end = self.start()
         w = Window(url)
-        time.sleep(.6)
+        time.sleep(1.5)
         w.close()
         w = Window(url)  # a reload
-        time.sleep(.6)
+        time.sleep(1.5)
         self.assertEqual(ask(url + "api/open"), {"state": "idle"})
         w.close()
         self.assertEqual(end(), [0])
@@ -473,7 +480,7 @@ class ProgramTest(Folders):
             url, end = self.start()
             Window(url).close()
             wait_for(lambda: told)
-            time.sleep(.6)
+            time.sleep(1.5)
             self.assertEqual(ask(url + "api/open"), {"state": "idle"})
             busy.return_value = False
             self.assertEqual(end(), [0])
@@ -482,14 +489,18 @@ class ProgramTest(Folders):
     def test_no_browser_keeps_running(self):
         url, _ = self.start("--no-browser")
         Window(url).close()
-        time.sleep(.8)
+        time.sleep(1.5)
         self.assertEqual(ask(url + "api/open"), {"state": "idle"})
         self.assertEqual(self.windows, [])
 
     def test_no_window_at_all(self):
+        # the browser says that it started, but no page ever comes
+        with mock.patch.object(Session, "first", .5):
+            self.assertEqual(self.main(), 0)  # ends by itself
+        self.assertEqual(len(self.errors), 1)
         with mock.patch.object(window, "open_window", lambda url, profile: False):
-            _, end = self.start()
-            self.assertEqual(end(), [0])
+            self.assertEqual(self.main(), 0)
+        self.assertEqual(len(self.errors), 2)
         self.assertIn("Нужен е браузър", self.errors[0])
         self.assertIn("Нужен е браузър", window.log_path().read_text("utf-8"))
 

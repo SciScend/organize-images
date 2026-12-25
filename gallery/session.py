@@ -24,6 +24,7 @@ class Session:
         self.opening: dict = {"state": "idle"}
         self.scan_lock = threading.Lock()
         self.stop = lambda: None    # ends the program; set by whoever runs the server
+        self.ended = threading.Event()  # set when the server stops, whatever the reason
         self._lock = threading.Lock()
         self._give_up = threading.Event()
         self._thread: threading.Thread | None = None
@@ -148,8 +149,7 @@ class Session:
         on_no_window() when none came at all."""
         self._quiet_since = time.monotonic()
         told = False
-        while True:
-            time.sleep(min(.5, self.grace / 4))
+        while not self.ended.wait(min(.5, self.grace / 4)):
             if self._windows:
                 told = False
                 continue
