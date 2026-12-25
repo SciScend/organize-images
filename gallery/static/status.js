@@ -1,0 +1,55 @@
+// The state of the automatic tagging in the background, asked from time to time.
+import { $, api } from "/static/ui.js";
+import { loadTags, refreshLoaded, state } from "/static/gallery.js";
+import { renderViewerText, textDirty } from "/static/viewer.js";
+import { settingsStatus } from "/static/settings.js";
+
+export let ocrInfo = { available: false };
+export let autoInfo = { state: "off", message: "" };
+export function setInfo(status, ocr) { autoInfo = status; ocrInfo = ocr; }
+
+let timer, before = "", updated = 0, online = true;
+export function pollSoon(ms) { clearTimeout(timer); timer = setTimeout(poll, ms); }
+
+const LABEL = {
+  loading: () => "Зареждане на модела...",
+  embedding: (s) => (s.total ? `Разпознаване: ${s.done} от ${s.total}` : "Разпознаване..."),
+  ocr: (s) => (s.total ? `Четене на текст: ${s.done} от ${s.total}` : "Четене на текст..."),
+  tagging: () => "Поставяне на тагове...",
+  error: () => "Грешка в тагването",
+  off: () => "Тагването е изключено",
+  disabled: () => "Разпознаването е изключено",
+};
+export async function poll() {
+  clearTimeout(timer);
+  let next = 10000;
+  try {
+    const { status: st, ocr } = await api("/api/auto");
+    setInfo(st, ocr);
+    $("bulkOcr").hidden = !ocr.available;
+    const busy = ["loading", "embedding", "ocr", "tagging"].includes(st.state), bad = st.state === "error";
+    $("autoText").textContent = (LABEL[st.state] || (() => "Таговете са обновени"))(st);
+    $("autoStatus").title = st.message || "Настройки на автоматичното тагване";
+    const known = ["embedding", "ocr"].includes(st.state) && st.total > 0;
+    $("autoBar").hidden = !busy; $("autoBar").classList.toggle("wait", !known);
+    $("autoBar").firstElementChild.style.width = known ? `${(100 * st.done) / st.total}%` : "";
+    for (const b of [$("autoStatus"), $("sideOpen")]) { b.classList.toggle("busy", busy); b.classList.toggle("err", bad); }
+    const changed = before && ["ready", "disabled"].includes(st.state) && st.updated !== updated;
+    if (changed) {
+      await loadTags(); await refreshLoaded();
+      if (state.viewIndex >= 0 && !textDirty()) renderViewerText();
+    }
+    settingsStatus(changed);
+    before = st.state; updated = st.updated;
+    if (busy) next = 1500;
+  } catch (e) { if (!online) next = 3000; }
+  pollSoon(next);
+}
+// Every request reports whether the server answered. When it comes back, the page loads its data again.
+export function onConnection(retry) {
+  window.addEventListener("connection", (e) => {
+    if (e.detail === online) return;
+    online = e.detail; $("offline").hidden = online;
+    if (online) retry(); else pollSoon(3000);
+  });
+}

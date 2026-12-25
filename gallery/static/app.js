@@ -1,0 +1,34 @@
+// Start of the gallery page: loads the data and handles the keys that work everywhere.
+import { $ } from "/static/ui.js";
+import { clearSelection, closeSide, loadRoots, loadTags, refreshAll, reload, state } from "/static/gallery.js";
+import { viewerKey } from "/static/viewer.js";
+import { onConnection, poll } from "/static/status.js";
+import "/static/settings.js";
+
+function openHelp() { closeSide(); $("help").showModal(); }
+$("openHelp").onclick = openHelp;
+$("qHelp").onclick = openHelp;
+$("helpClose").onclick = () => $("help").close();
+
+document.addEventListener("keydown", (e) => {
+  if (document.querySelector("dialog[open]")) return;  // the dialog has its own keys
+  const field = ["INPUT", "TEXTAREA", "SELECT"].includes(e.target.tagName);
+  if (!field && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    if (e.key === "?" || (e.code === "Slash" && e.shiftKey)) { e.preventDefault(); return openHelp(); }
+    if (state.viewIndex < 0 && (e.key === "/" || e.code === "Slash")) { e.preventDefault(); closeSide(); $("q").focus(); return $("q").select(); }
+  }
+  if (state.viewIndex >= 0) return viewerKey(e);
+  if (e.key !== "Escape") return;
+  if ($("sidebar").classList.contains("show")) closeSide();
+  else if (e.target.type === "search" && e.target.value) return;  // the browser clears the field
+  else if (state.selected.size) clearSelection();
+});
+
+async function start() {
+  try { await loadRoots(); await loadTags(); } catch (e) { /* the list below shows the error */ }
+  await reload();
+}
+onConnection(() => (state.items.length ? Promise.all([loadRoots(), loadTags()]) : refreshAll()).catch(() => {}));
+await start();
+if (matchMedia("(pointer: fine)").matches) $("q").focus();
+poll();

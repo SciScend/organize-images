@@ -62,7 +62,6 @@ code { font: .92em/1.4 var(--mono); background: var(--control); padding: 1px 5px
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .muted { color: var(--muted); }
 .small { font-size: var(--t-s); }
-.num { font-variant-numeric: tabular-nums; }
 .grow { flex: 1 1 auto; min-width: 0; }
 .row { display: flex; align-items: center; gap: var(--s2); flex-wrap: wrap; }
 .stack { display: flex; flex-direction: column; gap: var(--s3); }
@@ -115,7 +114,7 @@ input[type=search]::-webkit-search-cancel-button { display: none; }
 .tag button:hover { background: var(--control-hover); }
 .tag.suggest button:hover { background: var(--suggest); color: var(--suggest-soft); }
 .tag .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.tag .n { font-size: var(--t-xs); font-variant-numeric: tabular-nums; flex: none; }
+.tag .n { font-size: var(--t-xs); flex: none; }
 .tag .n.low { text-decoration: underline dotted; text-underline-offset: 3px; }
 .tag .act { flex: none; padding: 0 5px; }
 .tag .act + .act, .tag .main + .act { margin-left: -2px; }
@@ -128,6 +127,7 @@ input[type=search]::-webkit-search-cancel-button { display: none; }
 .dialog::backdrop { background: var(--scrim); }
 .dialog > header { display: flex; align-items: center; gap: var(--s3); padding: var(--s4) var(--s4) var(--s3) var(--s5); }
 .dialog > header h2 { font-size: var(--t-l); flex: 1; }
+.dialog > .body > p { white-space: pre-line; overflow-wrap: anywhere; }
 .dialog > .body { padding: 0 var(--s5) var(--s5); overflow-y: auto; min-height: 0; flex: 1 1 auto; }
 .dialog > footer { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: var(--s2); padding: var(--s3) var(--s5); border-top: 1px solid var(--line); }
 
@@ -150,7 +150,7 @@ input[type=search]::-webkit-search-cancel-button { display: none; }
 @keyframes wait { from { transform: translateX(0); } to { transform: translateX(233%); } }
 .skeleton { background: var(--control); border-radius: var(--r-s); animation: pulse 1.2s ease-in-out infinite alternate; }
 @keyframes pulse { to { opacity: .45; } }
-.kbd { display: inline-grid; place-items: center; min-width: 24px; height: 24px; padding: 0 6px; border: 1px solid var(--field-line); border-bottom-width: 2px; border-radius: var(--r-s); font-size: var(--t-xs); font-weight: 600; vertical-align: middle; }
+.kbd { font-family: inherit; display: inline-grid; place-items: center; min-width: 24px; height: 24px; padding: 0 6px; border: 1px solid var(--field-line); border-bottom-width: 2px; border-radius: var(--r-s); font-size: var(--t-xs); font-weight: 600; vertical-align: middle; }
 
 /* ---------------------------------------------------------------- choosing a folder (folders.js) */
 .picker .path { padding-bottom: var(--s3); }
