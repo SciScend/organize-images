@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import mimetypes
 import os
@@ -16,6 +17,14 @@ from PIL import Image, ImageOps
 from . import db, ocr, verify
 
 STATIC = Path(__file__).parent / "static"
+STATIC_TYPES = {
+    ".html": "text/html; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".js": "text/javascript; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".woff2": "font/woff2",
+    ".txt": "text/plain; charset=utf-8",
+}
 THUMB_SIZE = 480
 FULL_SIZE = 3200  # a turned photo in the viewer; enough to read a document
 _thumb_lock = threading.Lock()
@@ -39,6 +48,44 @@ def make_thumb(src: str, dest: Path, mtime: float, rotation: int = 0, size: int 
         return True
     except (OSError, ValueError, Image.DecompressionBombError):
         return False
+
+
+def static_file(name: str) -> Path | None:
+    """A file directly inside static/, or None. The name is only compared with the
+    names that are there, so no request can lead out of the folder."""
+    for f in STATIC.iterdir():
+        if f.name == name and f.suffix in STATIC_TYPES and f.is_file() and not f.is_symlink():
+            return f
+    return None
+
+
+def list_folder(raw: str) -> dict:
+    """The subfolders of a folder, for choosing one in the page. "" is the home folder."""
+    path = Path(raw).expanduser() if raw else Path.home()
+    if not path.is_absolute():
+        raise ValueError("Напишете целия път, например /home/ime/Pictures")
+    path = path.resolve()
+    if not path.is_dir():
+        raise ValueError(f"Папката не съществува: {path}")
+    folders, photos = [], 0
+    try:
+        with os.scandir(path) as entries:
+            for e in entries:
+                if e.name.startswith("."):
+                    continue
+                try:
+                    if e.is_dir():
+                        folders.append({"name": e.name, "path": str(path / e.name)})
+                    elif os.path.splitext(e.name)[1].lower() in db.IMAGE_EXTS:
+                        photos += 1
+                except OSError:
+                    continue
+    except OSError:
+        raise ValueError(f"Папката не може да се отвори: {path}") from None
+    folders.sort(key=lambda f: f["name"].lower())
+    return {"path": str(path), "name": path.name or str(path),
+            "parent": str(path.parent) if path.parent != path else None,
+            "folders": folders, "photos": photos}
 
 
 def make_handler(db_path: Path, thumbs: Path, tagger=None):
@@ -86,6 +133,18 @@ def make_handler(db_path: Path, thumbs: Path, tagger=None):
                 return {}
             return json.loads(self.rfile.read(n).decode("utf-8"))
 
+        def _local_name(self) -> bool:
+            """False when the page came through a domain name. A foreign site can point
+            its own name at this computer; it cannot do that with an address."""
+            host = urlparse("//" + (self.headers.get("Host") or "")).hostname or ""
+            if host == "localhost":
+                return True
+            try:
+                ipaddress.ip_address(host)
+            except ValueError:
+                return False
+            return True
+
         def _image_row(self, raw_id: str):
             try:
                 image_id = int(raw_id)
@@ -104,7 +163,19 @@ def make_handler(db_path: Path, thumbs: Path, tagger=None):
             parts = url.path.strip("/").split("/")
 
             if url.path in ("/", "/index.html"):
-                return self._file(STATIC / "index.html", "text/html; charset=utf-8")
+                return self._file(STATIC / "index.html", STATIC_TYPES[".html"])
+            if parts[0] == "static":
+                f = static_file("/".join(parts[1:]))
+                if f is None:
+                    return self._error("Няма такъв файл", HTTPStatus.NOT_FOUND)
+                return self._file(f, STATIC_TYPES[f.suffix])
+            if url.path == "/api/folders":
+                if not self._local_name():
+                    return self._error("Папките се виждат само от този компютър", HTTPStatus.FORBIDDEN)
+                try:
+                    return self._json(list_folder(qs.get("path", "")))
+                except ValueError as e:
+                    return self._error(str(e))
 
             if parts[0] in ("thumb", "image") and len(parts) == 2:
                 row = self._image_row(parts[1])
@@ -142,6 +213,8 @@ def make_handler(db_path: Path, thumbs: Path, tagger=None):
                     )
                 if url.path == "/api/tags":
                     return self._json(db.tag_counts(conn))
+                if url.path == "/api/counts":
+                    return self._json(db.view_counts(conn))
                 if url.path == "/api/roots":
                     return self._json(db.roots(conn))
                 if url.path == "/api/auto":

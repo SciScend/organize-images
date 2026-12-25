@@ -433,6 +433,17 @@ def search(
     return {"total": total, "items": items, "include": include, "exclude": exclude}
 
 
+def view_counts(conn: sqlite3.Connection) -> dict[str, int]:
+    """How many photos each view of the gallery holds, without a search."""
+    return dict(conn.execute(
+        "SELECT COUNT(*) AS 'all', "
+        "COALESCE(SUM(i.id NOT IN (SELECT image_id FROM image_tags)), 0) AS untagged, "
+        "COALESCE(SUM(i.id IN (SELECT image_id FROM image_tags WHERE source != 'manual')), 0) AS review, "
+        "COALESCE(SUM(i.id IN (SELECT image_id FROM ocr WHERE review = 1)), 0) AS check_text "
+        "FROM images i WHERE i.missing = 0"
+    ).fetchone())
+
+
 def rotate(conn: sqlite3.Connection, image_ids: list[int], degrees: int) -> dict[int, int]:
     """Turn photos by 90° steps (clockwise positive). Only the view changes, never
     the file. The photos are recognised again, text included if it was read."""
