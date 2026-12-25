@@ -79,12 +79,16 @@ def open_window(url: str, profile: Path, wait: float = 1.5) -> bool:
     in the task bar. Returns False when no browser started."""
     if not has_display():
         return False
+    tried = set()
     for name in BROWSERS:
         exe = shutil.which(name)
-        if not exe:
+        if not exe or os.path.realpath(exe) in tried:  # one browser may have two names
             continue
-        p = _run(exe, f"--app={url}", f"--user-data-dir={profile}", f"--class={APP_ID}", "--window-size=1440,900",
-                 "--no-first-run", "--no-default-browser-check", "--disable-sync", "--disable-background-mode")
+        tried.add(os.path.realpath(exe))
+        # each browser has its own profile folder, they cannot read each other's
+        p = _run(exe, f"--app={url}", f"--user-data-dir={profile / name}", f"--class={APP_ID}", "--window-size=1440,900",
+                 "--no-first-run", "--no-default-browser-check", "--disable-sync", "--disable-background-mode",
+                 "--password-store=basic")  # or a new profile may ask for the password of the keyring
         if p is None:
             continue
         # code 0 means that a browser with this profile already runs and took the page over

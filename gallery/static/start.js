@@ -4,8 +4,14 @@ import { chooseFolder } from "/static/folders.js";
 import { quit } from "/static/program.js";
 
 let waiting = location.hash === "#opening";  // opened with a folder: go on to the gallery when it is ready
-let timer, openNow = "";
-const show = (...nodes) => $("screen").replaceChildren(...nodes.filter(Boolean));
+let timer;
+let onEnter = null, onEscape = null;  // the button for Enter when nothing has the focus; what Esc does
+// Shows a new content. `focus` is the button that Enter should press.
+function show(nodes, focus, escape = null) {
+  $("screen").replaceChildren(...nodes.filter(Boolean));
+  onEnter = focus.matches("button") ? focus : null; onEscape = escape;
+  focus.focus();
+}
 const nameOf = (path) => path.slice(path.lastIndexOf("/") + 1) || path;
 const placeOf = (path) => path.slice(0, path.lastIndexOf("/")) || "/";
 // "replace" keeps no history, and only a window without history may close itself
@@ -16,28 +22,27 @@ async function choices() {
   let data;
   try { data = await api("/api/start"); }
   catch (e) { return problem("Папките не се заредиха", `${e.message}.`, [btn({ label: "Опитай пак", icon: "refresh-cw", kind: "primary", onclick: choices })]); }
-  const { folders, last } = data;
-  openNow = data.open;
-  $("back").hidden = !openNow;
+  const { folders, last } = data, back = data.open ? toGallery : null;
+  $("back").hidden = !back;
   if (!folders.length) {
-    show(el("p", { className: "lead" }, "Добре дошли! Изберете папка със снимки. Файловете остават на мястото си и не се променят."),
-      btn({ label: "Избери папка", icon: "folder-open", kind: "primary", autofocus: true, onclick: () => browse("") }));
-    return $("screen").querySelector(".btn").focus();
+    const first = btn({ label: "Избери папка", icon: "folder-open", kind: "primary", onclick: () => browse("") });
+    return show([el("p", { className: "lead" }, "Добре дошли! Изберете папка със снимки. Файловете остават на мястото си и не се променят."), first], first);
   }
   const main = folders.find((f) => f.path === data.default), gone = folders.find((f) => f.path === last && !f.exists);
   const again = gone && btn({ label: "Провери пак", icon: "refresh-cw", small: true, onclick: choices });
   const others = folders.filter((f) => f !== main);
-  show(
+  const pick = btn({ label: "Избери друга папка", icon: "folder-plus", onclick: () => browse(main ? placeOf(main.path) : "") });
+  const big = main && el("button", { type: "button", className: "main", title: gone ? null : "Отвори (Enter)", onclick: () => open(main.path) },
+    icon("folder-open"), el("span", { className: "grow" }, el("span", { className: "name" }, nameOf(main.path)),
+      el("span", { className: "where" }, placeOf(main.path)), el("span", { className: "where" }, photos(main.count))), icon("arrow-right"));
+  // Enter opens the main folder, but not another one in the place of the missing one
+  show([
     gone && el("div", { className: "note warn", role: "status" }, icon("triangle-alert"),
       el("div", { className: "grow" }, `Последната папка "${nameOf(gone.path)}" липсва. Ако е на друг диск, свържете го.`), again),
-    main && el("button", { type: "button", className: "main", id: "main", title: gone ? null : "Отвори (Enter)", onclick: () => open(main.path) },
-      icon("folder-open"), el("span", { className: "grow" }, el("span", { className: "name" }, nameOf(main.path)),
-        el("span", { className: "where" }, `${placeOf(main.path)}, ${photos(main.count)}`)), icon("arrow-right")),
+    big,
     others.length ? el("h2", { id: "othersTitle" }, main ? "Други папки" : "Познати папки") : null,
     others.length ? el("ul", { className: "known", "aria-labelledby": "othersTitle" }, others.map(row)) : null,
-    btn({ label: "Избери друга папка", icon: "folder-plus", onclick: () => browse(main ? placeOf(main.path) : "") }));
-  // Enter opens the main folder, but not another one in the place of the missing one
-  (again || $("main") || $("screen").querySelector(".btn")).focus();
+    pick], again || big || pick, back);
 }
 function row(f) {
   const inside = [icon("folder"), el("span", { className: "grow" }, el("span", { className: "name" }, nameOf(f.path)), el("span", { className: "where" }, placeOf(f.path))),
@@ -67,16 +72,16 @@ async function cancel() {
 }
 const toChoices = (kind = "") => btn({ label: "Избери друга папка", icon: "folder", kind, onclick: cancel });
 function problem(title, text, actions) {
-  show(el("div", { className: "problem", role: "alert" }, emptyState({ icon: "triangle-alert", title, text, actions })));
-  $("screen").querySelector(".btn").focus();
+  show([el("div", { className: "problem", role: "alert" }, emptyState({ icon: "triangle-alert", title, text, actions }))], actions[0], cancel);
 }
 let bar, line;
 function working(s) {
   if (!bar || !bar.isConnected) {
     bar = el("div", { className: "progress wait", role: "progressbar", "aria-label": "Намерени снимки", "aria-valuemin": 0 }, el("i"));
     line = el("p", { className: "muted" });
-    show(el("div", { className: "working" }, el("h2", {}, `Отваряне на "${s.name}"`), bar, line, btn({ label: "Отказ", onclick: cancel })));
-    $("screen").querySelector(".btn").focus();
+    // the focus is not on the button: a second Enter must not cancel what the first one started
+    const box = el("div", { className: "working", tabIndex: -1 }, el("h2", {}, `Отваряне на "${s.name}"`), bar, line, btn({ label: "Отказ", title: "Отказ (Esc)", onclick: cancel }));
+    show([box], box, cancel);
   }
   bar.classList.toggle("wait", !s.total);
   bar.firstElementChild.style.width = s.total ? `${(100 * s.done) / s.total}%` : "";
@@ -102,8 +107,8 @@ $("back").onclick = toGallery;
 $("quit").onclick = quit;
 document.addEventListener("keydown", (e) => {
   if (document.querySelector("dialog[open]")) return;
-  if (e.key === "Escape" && !$("back").hidden) toGallery();
+  if (e.key === "Escape" && onEscape) onEscape();
   // after a click on an empty place nothing has the focus, but Enter must still work
-  if (e.key === "Enter" && document.activeElement === document.body) $("screen").querySelector("button")?.click();
+  if (e.key === "Enter" && document.activeElement === document.body && onEnter) onEnter.click();
 });
 await follow();

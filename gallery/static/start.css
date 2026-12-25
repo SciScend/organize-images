@@ -10,7 +10,9 @@ body > footer .btn { color: var(--muted); }
 .screen { display: flex; flex-direction: column; gap: var(--s4); }
 .screen > .lead { text-align: center; color: var(--muted); max-width: 44ch; margin: 0 auto; }
 .screen > .btn { align-self: center; }
-.screen h2 { font-size: var(--t-m); }
+.screen > h2 { font-size: var(--t-m); margin: var(--s2) 0 calc(-1 * var(--s2)); }
+.screen > .note { align-items: center; }
+.screen > .note .btn { flex: none; white-space: nowrap; }
 
 /* the folder that Enter opens */
 .main { display: flex; align-items: center; gap: var(--s4); width: 100%; padding: var(--s4) var(--s5); border: 0; border-radius: var(--r-l);
@@ -25,6 +27,7 @@ body > footer .btn { color: var(--muted); }
 .known li + li { border-top: 1px solid var(--line); }
 .known .open { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--s3); min-height: 48px; padding: var(--s1) var(--s3);
   border: 0; border-radius: var(--r-m); background: none; text-align: left; line-height: 1.3; }
+div.open .name { color: var(--muted); }
 button.open { cursor: pointer; }
 button.open:hover { background: var(--hover); }
 button.open:focus-visible { outline-offset: -2px; }
@@ -38,6 +41,7 @@ button.open:focus-visible { outline-offset: -2px; }
 
 .working { display: flex; flex-direction: column; gap: var(--s3); align-items: stretch; text-align: center; }
 .working h2, .problem h2 { font-size: var(--t-l); overflow-wrap: anywhere; }
+.working:focus { outline: 0; }
 .working .btn { align-self: center; }
 .problem { display: flex; flex-direction: column; align-items: center; gap: var(--s3); text-align: center; overflow-wrap: anywhere; }
 .problem .icon.l { color: var(--danger); }

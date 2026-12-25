@@ -542,6 +542,7 @@ class BrowserTest(unittest.TestCase):
         self.assertTrue(window.open_window("http://127.0.0.1:1/", self.dir / "p"))
         self.assertIn("--app=http://127.0.0.1:1/", self.args("google-chrome"))
         self.assertIn(f"--class={window.APP_ID}", self.args("google-chrome"))
+        self.assertIn(f"--user-data-dir={self.dir / 'p' / 'google-chrome'}", self.args("google-chrome"))
 
     def test_a_broken_browser_is_skipped(self):
         self.browser("brave-browser", code=1)
