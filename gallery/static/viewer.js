@@ -1,5 +1,5 @@
 // The opened photo: showing, zooming and turning it, its tags, and the text read from it.
-import { $, api, ask, btn, el, fail, icon, keepFocus, note, splitTags, store, toast } from "/static/ui.js";
+import { $, api, ask, btn, el, fail, icon, keepFocus, note, number, splitTags, store, toast } from "/static/ui.js";
 import { changeTags, focusPhoto, imageUrl, loadMore, photoTag, requestOcr, rotate, searchWords, sizeOf, state, suggestionRows, thumbUrl } from "/static/gallery.js";
 import { ocrInfo, pollSoon } from "/static/status.js";
 
@@ -36,7 +36,7 @@ export function renderViewer() {
   }
   img.alt = it.name;
   $("vName").textContent = it.name; $("vName").title = it.path;
-  $("vPos").textContent = `${state.viewIndex + 1} от ${state.total}`;
+  $("vPos").textContent = `${number(state.viewIndex + 1)} от ${number(state.total)}`;
   const [w, h] = sizeOf(it);
   const line = (k, v) => v && [el("dt", {}, k), el("dd", {}, v)];
   $("vInfo").replaceChildren(...[line("Път", it.path), line("Размер", w && `${w} x ${h}`), line("Снимана", it.taken)].filter(Boolean).flat());

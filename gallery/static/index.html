@@ -67,7 +67,7 @@
       </select>
     </div>
     <main id="scroll" tabindex="-1">
-      <ul class="grid" id="grid" aria-label="Снимки"></ul>
+      <div class="grid" id="grid" role="list" aria-label="Снимки"></div>
       <div class="empty" id="empty" hidden></div>
       <div id="sentinel"></div>
     </main>
@@ -135,8 +135,8 @@
   <div class="tabs" role="tablist" aria-label="Раздели">
       <button type="button" role="tab" id="tab_general" aria-controls="panel_general" data-tab="general">Предложения</button>
       <button type="button" role="tab" id="tab_vocab" aria-controls="panel_vocab" data-tab="vocab">Речник</button>
-      <button type="button" role="tab" id="tab_rules" aria-controls="panel_rules" data-tab="rules">Правила по текста</button>
-      <button type="button" role="tab" id="tab_text" aria-controls="panel_text" data-tab="text">Четене на текст</button>
+      <button type="button" role="tab" id="tab_rules" aria-controls="panel_rules" data-tab="rules">Правила</button>
+      <button type="button" role="tab" id="tab_text" aria-controls="panel_text" data-tab="text">Текст</button>
   </div>
   <div class="body" id="setBody">
     <div id="setStatus"></div>

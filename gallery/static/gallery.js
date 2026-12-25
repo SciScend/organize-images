@@ -10,7 +10,7 @@ export const state = {
   items: [], byId: new Map(), total: 0, loading: false, done: false, failed: false, reqId: 0,
   view: "", selected: new Map(), lastClicked: null, viewIndex: -1, tags: [], roots: [], counts: {},
 };
-const cards = new Map();     // photo id -> its element in the grid
+const cards = new Map();     // photo id -> its element, only for the photos near the visible part
 const expanded = new Set();  // photos that show all their tags
 const VIEWS = { "": "Всички снимки", untagged: "Без тагове", review: "За преглед", check_text: "Текст за проверка" };
 
@@ -22,17 +22,17 @@ function query() {
 }
 export async function reload() {
   Object.assign(state, { items: [], byId: new Map(), total: 0, done: false, failed: false, lastClicked: null });
-  cards.clear(); expanded.clear();
-  $("grid").classList.toggle("review", state.view === "review");
+  expanded.clear();
   $("qClear").hidden = !$("q").value;
   $("empty").hidden = true;
   const waiting = setTimeout(skeleton, 150);
-  $("grid").replaceChildren(); $("scroll").scrollTop = 0;
+  clearGrid(); $("scroll").scrollTop = 0;
   renderTagList();
   try { await loadMore(true); } finally { clearTimeout(waiting); }
 }
 function skeleton() {
-  $("grid").replaceChildren(...Array.from({ length: 18 }, () => el("li", { className: "card", "aria-hidden": "true" }, el("div", { className: "ph skeleton" }))));
+  $("grid").style.setProperty("--columns", measure());
+  $("grid").replaceChildren(el("div", { className: "rows", "aria-hidden": "true" }, Array.from({ length: 18 }, () => el("div", { className: "card" }, el("div", { className: "ph skeleton" })))));
 }
 export async function loadMore(fresh = false, limit = PAGE) {
   if ((state.loading && !fresh) || state.done) return;
@@ -42,17 +42,15 @@ export async function loadMore(fresh = false, limit = PAGE) {
   try {
     const data = await api("/api/images?" + p);
     if (id !== state.reqId) return;  // a newer search superseded this one
-    if (fresh) $("grid").replaceChildren();
-    const frag = document.createDocumentFragment();
+    if (fresh) clearGrid();
     data.items.forEach((it, k) => {
       it.index = start + k;
       state.items.push(it); state.byId.set(it.id, it);
       if (state.selected.has(it.id)) state.selected.set(it.id, it);
-      frag.append(card(it));
     });
-    $("grid").append(frag);
     state.total = data.total;
     state.done = !data.items.length || state.items.length >= data.total;
+    layOut();
     if (fresh) makeCurrent(0);
     $("sentinel").replaceChildren();
     renderCount(); syncSelection();
@@ -61,7 +59,7 @@ export async function loadMore(fresh = false, limit = PAGE) {
     state.failed = true;
     const again = btn({ label: "Опитай пак", icon: "refresh-cw", onclick: () => (fresh ? reload() : loadMore()) });
     if (fresh) {
-      $("grid").replaceChildren(); $("count").textContent = "";
+      clearGrid(); $("count").textContent = "";
       showEmpty({ icon: "unplug", title: "Снимките не се заредиха", text: e.message + ".", actions: [again] });
     } else $("sentinel").replaceChildren(again);
   } finally { if (id === state.reqId) state.loading = false; }
@@ -103,6 +101,62 @@ function renderViews() {
   document.querySelectorAll("#views [data-count]").forEach((s) => { const n = state.counts[s.dataset.count]; s.textContent = n == null ? "" : number(n); });
 }
 
+// ---------------------------------------------------------------- the grid
+// The photos are laid out in blocks of a few rows. Only the blocks near the visible part
+// hold elements; the others are empty boxes of the same height. So 10 000 photos scroll like 100.
+const ROWS = 4, NEAR = 1200;
+let blocks = [], columns = 0;
+const near = new IntersectionObserver((es) => {
+  for (const e of es) if (e.target.isConnected) (e.isIntersecting ? fill : drain)(blocks[e.target.dataset.n]);
+  const first = blocks.find((b) => b.live);
+  if (first && !cardAt(current)) makeCurrent(first.from);  // Tab always finds one photo
+}, { root: $("scroll"), rootMargin: `${NEAR}px 0px` });
+
+function measure() {
+  const least = state.view === "review" ? 272 : innerWidth <= 640 ? 150 : 196, gap = 16;
+  const w = $("grid").clientWidth;
+  return Math.max(1, Math.floor((w + gap) / (Math.min(least, w) + gap)));
+}
+function clearGrid() { near.disconnect(); cards.clear(); blocks = []; columns = 0; $("grid").replaceChildren(); }
+// makes boxes for the photos that do not have one yet
+function layOut() {
+  if (!columns) { columns = measure(); $("grid").style.setProperty("--columns", columns); $("grid").classList.toggle("review", state.view === "review"); }
+  const size = columns * ROWS, last = blocks[blocks.length - 1];
+  if (last && last.live) { drain(last, true); fill(last); }  // it may have had room for more
+  while (blocks.length * size < state.items.length) {
+    const box = el("div", { className: "rows", role: "presentation", "data-n": blocks.length });
+    const b = { box, from: blocks.length * size, live: false };
+    blocks.push(b); box.style.height = `${guess(b)}px`;
+    $("grid").append(box);
+    if (blocks.length < 3) fill(b);  // the first screen appears at once
+    near.observe(box);
+  }
+}
+const photosOf = (b) => state.items.slice(b.from, b.from + columns * ROWS);
+function guess(b) {
+  const w = $("grid").clientWidth / columns;
+  return Math.ceil(photosOf(b).length / columns) * (state.view === "review" ? w * .75 + 190 : w + 70);
+}
+function fill(b) {
+  if (!b || b.live) return;
+  b.live = true; b.box.style.height = "";
+  b.box.replaceChildren(...photosOf(b).map(card));
+}
+function drain(b, always) {
+  if (!b || !b.live || (!always && b.box.contains(document.activeElement))) return;
+  b.live = false; b.box.style.height = `${b.box.offsetHeight}px`;
+  photosOf(b).forEach((it) => cards.delete(it.id));
+  b.box.replaceChildren();
+}
+// another width: other rows, with the same photo on top
+new ResizeObserver(() => {
+  if (!columns || measure() === columns) return;
+  const top = $("scroll").getBoundingClientRect().top, moved = $("scroll").scrollTop > 0;
+  const first = state.items.findIndex((it) => cards.get(it.id)?.getBoundingClientRect().bottom > top);
+  clearGrid(); layOut(); makeCurrent(Math.max(0, first));
+  if (first > 0 && moved) { const b = blocks[Math.floor(first / (columns * ROWS))]; fill(b); cardAt(first).scrollIntoView({ block: "start" }); }
+}).observe($("grid"));
+
 // ---------------------------------------------------------------- one photo in the grid
 export const thumbUrl = (it) => `/thumb/${it.id}${it.rotation ? "?r=" + it.rotation : ""}`;
 export const imageUrl = (it) => `/image/${it.id}${it.rotation ? "?r=" + it.rotation : ""}`;
@@ -120,7 +174,7 @@ function card(it) {
     title: "Избери (Интервал). С Shift избира поредица.", "aria-label": `Избери ${it.name}` }, icon("check", "s"));
   const fit = el("div", { className: "fit " + (w / h >= (state.view === "review" ? 4 / 3 : 1) ? "wide" : "tall") }, open, check);
   fit.style.aspectRatio = `${w} / ${h}`;
-  const c = el("li", { className: "card" + (sel ? " sel" : "") },
+  const c = el("div", { className: "card" + (sel ? " sel" : ""), role: "listitem", "aria-posinset": it.index + 1, "aria-setsize": state.total },
     el("div", { className: "ph" }, fit),
     el("div", { className: "meta" }, el("div", { className: "fname", title: it.path }, it.name), state.view === "review" ? reviewPart(it) : cardTags(it)));
   c.dataset.id = it.id;
@@ -185,6 +239,7 @@ function makeCurrent(i) {
   if (now) setTab(now, true);
 }
 export function focusPhoto(i) {
+  if (columns) fill(blocks[Math.floor(i / (columns * ROWS))]);
   const c = cardAt(i);
   if (!c) return $("scroll").focus();
   makeCurrent(i);
@@ -197,7 +252,6 @@ $("grid").addEventListener("focusin", (e) => {
 });
 $("grid").addEventListener("keydown", async (e) => {
   if (e.ctrlKey || e.metaKey || e.altKey) return;
-  const columns = getComputedStyle($("grid")).gridTemplateColumns.split(" ").length;
   const to = { ArrowRight: current + 1, ArrowLeft: current - 1, ArrowDown: current + columns, ArrowUp: current - columns, Home: 0, End: state.items.length - 1 }[e.key];
   if (to != null) {
     e.preventDefault();

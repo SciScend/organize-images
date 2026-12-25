@@ -57,10 +57,9 @@
 main { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: var(--s2) var(--s5) var(--s6); outline-offset: -2px; }
 
 /* ---------------------------------------------------------------- photos */
-.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(196px, 1fr)); gap: var(--s5) var(--s4); }
-.grid.review { grid-template-columns: repeat(auto-fill, minmax(272px, 1fr)); }
-.card { position: relative; min-width: 0; content-visibility: auto; contain-intrinsic-size: auto 270px; border-radius: var(--r-m); }
-.review .card { contain-intrinsic-size: auto 420px; }
+/* the number of columns comes from gallery.js, which fills only the rows near the visible part */
+.rows { display: grid; grid-template-columns: repeat(var(--columns, auto-fill), minmax(0, 1fr)); gap: var(--s5) var(--s4); align-content: start; padding-bottom: var(--s5); }
+.card { min-width: 0; }
 .card .ph { aspect-ratio: 1; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); place-items: end center; border-radius: var(--r-m); }
 /* a box exactly as big as the photo, so that the circle sits on the photo */
 .card .fit { position: relative; transition: transform var(--quick); }
@@ -70,9 +69,9 @@ main { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: var(--s2) var(-
 .card .open { position: absolute; inset: 0; width: 100%; padding: 0; border: 0; background: var(--control); cursor: zoom-in; border-radius: 3px; box-shadow: 0 0 0 1px var(--photo-line); }
 .card img { display: block; width: 100%; height: 100%; object-fit: contain; border-radius: inherit; }
 .card .broken { display: grid; place-content: center; justify-items: center; gap: var(--s2); width: 100%; height: 100%; padding: var(--s2); color: var(--muted); font-size: var(--t-xs); overflow: hidden; }
-.card .check { position: absolute; top: 6px; left: 6px; width: 28px; height: 28px; display: grid; place-items: center; padding: 0; border: 1.5px solid var(--field-line); border-radius: 50%; background: var(--panel); color: transparent; cursor: pointer; opacity: 0; box-shadow: var(--shadow-1); }
+.card .check { position: absolute; top: 6px; left: 6px; width: 28px; height: 28px; display: grid; place-items: center; padding: 0; border: 1.5px solid var(--field-line); border-radius: 50%; background: color-mix(in srgb, var(--panel) 60%, transparent); color: transparent; cursor: pointer; opacity: 0; box-shadow: var(--shadow-1); }
 .card:hover .check, .card:focus-within .check, .selecting .check, .card.sel .check { opacity: 1; }
-.card .check:hover { color: var(--muted); }
+.card .check:hover { color: var(--ink); background: var(--panel); }
 .card.sel .check { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
 .card.sel .ph { background: var(--accent-soft); box-shadow: 0 0 0 2px var(--accent); }
 .card.sel .fit { transform: scale(.88); }
@@ -194,7 +193,8 @@ main { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: var(--s2) var(-
 /* ---------------------------------------------------------------- smaller screens */
 @media (max-width: 1180px) {
   .viewer { grid-template-columns: minmax(0, 1fr) auto 310px; }
-  .bulk .btn:not(.primary, .only, .s) { font-size: var(--t-s); padding: 0 10px; }
+  .bulk .addtag { order: 5; flex-basis: 100%; margin: 0; }
+  #selCount { flex: 1; }
 }
 @media (max-width: 900px) {
   .app { grid-template-columns: minmax(0, 1fr); }
@@ -215,19 +215,15 @@ main { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: var(--s2) var(-
   .vedit { min-height: 220px; }
 }
 @media (max-width: 640px) {
-  .grid { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: var(--s4) var(--s3); }
-  .grid.review { grid-template-columns: minmax(0, 1fr); }
   .viewhead h1 { font-size: var(--t-l); }
   .viewhead { gap: var(--s1); }
   .titles { flex-direction: column; gap: 0; }
   .titles span { font-size: var(--t-s); }
-  #sort { width: 138px; }
+  #sort { width: 146px; font-size: var(--t-s); padding: 0 6px; }
   .viewhead .btn { padding: 0 8px; }
   .viewhead .btn span { display: none; }
-  .bulk .addtag { order: 5; flex-basis: 100%; margin: 0; }
   .bulk .line .btn:not(.primary, .s) span { display: none; }
   .bulk .line .btn:not(.primary, .s) { padding: 0 11px; }
-  #selCount { flex: 1; }
   .vbar { gap: 0; padding: 0 var(--s1); }
   .vbar .btn span { display: none; }
   .vbar .btn { padding: 0 8px; }
