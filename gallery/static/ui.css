@@ -65,7 +65,6 @@ code { font: .92em/1.4 var(--mono); background: var(--control); padding: 1px 5px
 .grow { flex: 1 1 auto; min-width: 0; }
 .row { display: flex; align-items: center; gap: var(--s2); flex-wrap: wrap; }
 .stack { display: flex; flex-direction: column; gap: var(--s3); }
-.vh { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 /* ---------------------------------------------------------------- icons */
 .icon { width: 18px; height: 18px; flex: none; display: block; stroke-width: 1.8; pointer-events: none; }

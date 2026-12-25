@@ -7,7 +7,7 @@ import { pollSoon } from "/static/status.js";
 const PAGE = 200, BIG_PAGE = 1000;
 const TAGS_ON_CARD = 5;
 export const state = {
-  items: [], byId: new Map(), total: 0, loading: false, done: false, failed: false, reqId: 0,
+  items: [], byId: new Map(), total: 0, loading: false, done: false, failed: false, reqId: 0, listId: 0,
   view: "", selected: new Map(), lastClicked: null, viewIndex: -1, tags: [], roots: [], counts: {},
 };
 const cards = new Map();     // photo id -> its element, only for the photos near the visible part
@@ -21,7 +21,7 @@ function query() {
   return p;
 }
 export async function reload() {
-  Object.assign(state, { items: [], byId: new Map(), total: 0, done: false, failed: false, lastClicked: null });
+  Object.assign(state, { items: [], byId: new Map(), total: 0, done: false, failed: false, lastClicked: null, listId: state.listId + 1 });
   expanded.clear();
   $("qClear").hidden = !$("q").value;
   $("empty").hidden = true;
@@ -311,13 +311,12 @@ async function removeFromSelected(t, k) {
 }
 // Loads the photos that are not on the page yet, so that "all" means all.
 async function selectAll() {
-  const id = state.reqId;
-  while (!state.done && !state.failed) {
+  const list = state.listId;
+  while (!state.done && !state.failed && state.listId === list) {
     if (state.loading) { await new Promise((r) => setTimeout(r, 50)); continue; }
     await loadMore(false, BIG_PAGE);
-    if (state.reqId < id) return;
   }
-  if (state.failed) return;
+  if (state.failed || state.listId !== list) return;  // failed, or another search began meanwhile
   for (const it of state.items) state.selected.set(it.id, it);
   syncSelection();
 }
