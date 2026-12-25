@@ -393,7 +393,7 @@ def search(
     for term in exclude:
         where.append("NOT " + term_clause(term))
     if untagged:
-        where.append("i.id NOT IN (SELECT image_id FROM image_tags WHERE source = 'manual')")
+        where.append("i.id NOT IN (SELECT image_id FROM image_tags)")
     if review:
         where.append("i.id IN (SELECT image_id FROM image_tags WHERE source != 'manual')")
     if check_text:

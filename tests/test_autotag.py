@@ -156,9 +156,12 @@ class AutoTagTest(unittest.TestCase):
         self.assertEqual(db.turn(im, 90).size, (20, 40))
         self.assertEqual(db.turn(im, 180).size, (40, 20))
 
-    def test_untagged_means_no_confirmed_tags(self):
+    def test_untagged_means_no_tags_at_all(self):
         autotag.retag(self.conn, self.model)
-        self.assertEqual(len(db.search(self.conn, untagged=True)["items"]), 7)
+        untagged = {i["name"] for i in db.search(self.conn, untagged=True)["items"]}
+        review = {i["name"] for i in db.search(self.conn, review=True)["items"]}
+        self.assertEqual(untagged, {"b1.jpg", "b2.jpg", "b3.jpg", "b4.jpg"})
+        self.assertEqual(review, {"r1.jpg", "r2.jpg", "g1.jpg"})
 
     def test_disabled_sources(self):
         db.set_settings(self.conn, {"folder_enabled": "0", "auto_enabled": "0"})
