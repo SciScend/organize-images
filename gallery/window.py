@@ -19,6 +19,7 @@ APP_NAME = "Галерия"
 BROWSERS = ("brave-browser", "brave", "google-chrome", "google-chrome-stable", "chromium", "chromium-browser",
             "microsoft-edge", "vivaldi")
 LOG_LIMIT = 1_000_000
+ICON = Path(__file__).parent / "icons" / "48.png"
 
 
 # ---------------------------------------------------------------- log, messages
@@ -58,15 +59,15 @@ def show_error(text: str) -> None:
     if not has_display():
         return
     if shutil.which("zenity"):
-        _run("zenity", "--error", "--no-markup", "--width=440", f"--title={APP_NAME}", f"--window-icon={APP_ID}", f"--text={text}")
+        _run("zenity", "--error", "--no-markup", "--width=440", f"--title={APP_NAME}", f"--window-icon={ICON}", f"--text={text}")
     elif shutil.which("notify-send"):
-        _run("notify-send", "--urgency=critical", f"--icon={APP_ID}", f"--app-name={APP_NAME}", APP_NAME, text)
+        _run("notify-send", "--urgency=critical", f"--icon={ICON}", f"--app-name={APP_NAME}", APP_NAME, text)
 
 
 def notify(text: str) -> None:
     """A message that goes away by itself."""
     if has_display() and shutil.which("notify-send"):
-        _run("notify-send", f"--icon={APP_ID}", f"--app-name={APP_NAME}", APP_NAME, text)
+        _run("notify-send", f"--icon={ICON}", f"--app-name={APP_NAME}", APP_NAME, text)
 
 
 # ---------------------------------------------------------------- the window
