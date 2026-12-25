@@ -1,14 +1,13 @@
 // The gallery screen: list of photos, views, tags and folders at the side, selected photos.
 import { $, api, btn, busy, confirmAsk, el, emptyState, fail, icon, keepFocus, number, percent, photos, plural, sourceText, splitTags, tag, toast } from "/static/ui.js";
-import { chooseFolder } from "/static/folders.js";
-import { openViewer, renderViewer, renderViewerTags } from "/static/viewer.js";
+import { openViewer, renderViewer, renderViewerTags, textDirty } from "/static/viewer.js";
 import { pollSoon } from "/static/status.js";
 
 const PAGE = 200, BIG_PAGE = 1000;
 const TAGS_ON_CARD = 5;
 export const state = {
   items: [], byId: new Map(), total: 0, loading: false, done: false, failed: false, reqId: 0, listId: 0,
-  view: "", selected: new Map(), lastClicked: null, viewIndex: -1, tags: [], roots: [], counts: {},
+  view: "", selected: new Map(), lastClicked: null, viewIndex: -1, tags: [], folder: null, counts: {},
 };
 const cards = new Map();     // photo id -> its element, only for the photos near the visible part
 const expanded = new Set();  // photos that show all their tags
@@ -78,16 +77,13 @@ export function renderCount() {
   const q = $("q").value.trim();
   const clear = btn({ label: "Изчисти търсенето", icon: "x", onclick: () => search("") });
   const all = btn({ label: "Покажи всички снимки", icon: "images", onclick: () => setView("") });
-  if (!state.roots.length) showEmpty({ icon: "folder-plus", title: "Добавете папка със снимки",
-    text: "Галерията ще намери снимките в нея и в подпапките ѝ. Файловете остават на мястото си и не се променят.",
-    actions: [btn({ label: "Добави папка", icon: "folder-plus", kind: "primary", onclick: addFolder })] });
-  else if (q) showEmpty({ icon: "search", title: `Няма снимки за ${q}`,
+  if (q) showEmpty({ icon: "search", title: `Няма снимки за ${q}`,
     text: state.view ? `Търси се само в "${VIEWS[state.view]}".` : "Опитайте с по-кратка дума или с друг таг.", actions: state.view ? [clear, all] : [clear] });
   else if (state.view === "untagged") showEmpty({ icon: "tag", title: "Всички снимки имат тагове", actions: [all] });
   else if (state.view === "review") showEmpty({ icon: "list-checks", title: "Няма предложения за преглед", text: "Новите предложения ще се появят тук.", actions: [all] });
   else if (state.view === "check_text") showEmpty({ icon: "file-text", title: "Няма текст за проверка", text: "Тук идват текстовете, които са отбелязани за проверка.", actions: [all] });
-  else showEmpty({ icon: "images", title: "В добавените папки няма снимки", text: "Сложете снимки в тях и пресканирайте, или добавете друга папка.",
-    actions: [btn({ label: "Пресканирай", icon: "refresh-cw", onclick: () => $("rescan").click() }), btn({ label: "Добави папка", icon: "folder-plus", onclick: addFolder })] });
+  else showEmpty({ icon: "images", title: "В папката няма снимки", text: "Сложете снимки в нея и пресканирайте, или отворете друга папка.",
+    actions: [btn({ label: "Пресканирай", icon: "refresh-cw", onclick: () => $("rescan").click() }), btn({ label: "Смени папката", icon: "folder-open", onclick: changeFolder })] });
 }
 export function setView(view) {
   state.view = view;
@@ -410,29 +406,28 @@ function renderTagList() {
   }) : [el("li", {}, el("p", { className: "muted small" }, state.tags.length ? "Няма такъв таг." : "Още няма тагове."))])));
 }
 
-// ---------------------------------------------------------------- folders at the side
+// ---------------------------------------------------------------- the open folder at the side
 const statsText = (s) => `Нови ${s.added}, променени ${s.updated}, преместени ${s.moved}, изчезнали ${s.missing}`;
 export async function loadRoots() {
-  state.roots = await api("/api/roots");
-  $("roots").replaceChildren(...state.roots.map((r) => {
-    const cut = r.path.lastIndexOf("/");
-    return el("li", { title: r.path },
-      el("div", { className: "grow" }, el("span", { className: "name" }, r.path.slice(cut + 1) || r.path), el("span", { className: "where" }, r.path.slice(0, cut) || "/")),
-      r.exists ? el("span", { className: "n" }, number(r.count)) : el("span", { className: "gone" }, "липсва"),
-      btn({ icon: "x", kind: "quiet", small: true, title: `Премахни от галерията: ${r.path}`, onclick: () => removeFolder(r) }));
-  }));
-  if (!state.roots.length) $("roots").append(el("li", {}, btn({ label: "Добави папка", icon: "folder-plus", small: true, onclick: addFolder })));
+  const data = await api("/api/start");
+  if (otherFolder(data.open)) return;
+  const f = data.folders.find((r) => r.path === data.open);
+  state.folder = data.open;
+  if (!f) return $("folder").replaceChildren();
+  const cut = f.path.lastIndexOf("/");
+  $("folder").title = f.path;
+  $("folder").replaceChildren(
+    el("div", { className: "grow" }, el("span", { className: "name" }, f.path.slice(cut + 1) || f.path), el("span", { className: "where" }, f.path.slice(0, cut) || "/")),
+    f.exists ? el("span", { className: "n" }, number(f.count)) : el("span", { className: "gone" }, "липсва"));
 }
-async function removeFolder(r) {
-  if (!(await confirmAsk("Да се премахне ли папката от галерията?", `${r.path}\nФайловете не се изтриват, а таговете се пазят и се връщат, ако добавите папката пак.`, "Премахни"))) return;
-  try { await api("/api/roots/remove", { path: r.path }); await refreshAll(); toast("Папката е премахната"); } catch (e) { fail(e); }
+// Another window opened another folder, or the program was started again: this page is old.
+export function otherFolder(now) {
+  if (state.folder == null || now === state.folder) return false;
+  if (!textDirty()) location.replace("/");
+  return true;
 }
-export function addFolder() {
-  closeSide();
-  chooseFolder({ title: "Добави папка със снимки", action: "Добави тази папка", working: "Сканиране...",
-    info: "Снимките от подпапките също се добавят.",
-    run: async (path) => { const r = await api("/api/roots", { path }); await refreshAll(); toast(statsText(r.stats), { ms: 4000 }); pollSoon(500); } });
-}
+// the start screen; "replace" keeps no history, and only a window without history may close itself
+const changeFolder = () => location.replace("/start");
 export async function refreshAll() { await loadRoots(); await loadTags(); await reload(); }
 
 // ---------------------------------------------------------------- the side on small screens
@@ -453,7 +448,7 @@ $("qClear").onclick = () => { search(""); $("q").focus(); };
 $("sort").onchange = reload;
 $("tagFilter").oninput = renderTagList;
 $("views").addEventListener("click", (e) => { const b = e.target.closest("[data-view]"); if (b) setView(b.dataset.view); });
-$("addRoot").onclick = addFolder;
+$("changeFolder").onclick = changeFolder;
 $("rescan").onclick = () => busy($("rescan"), "", async () => {
   const r = await api("/api/scan", {}); toast(statsText(r.stats), { ms: 4000 }); await refreshAll();
 });

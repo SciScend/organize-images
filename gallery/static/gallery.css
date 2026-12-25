@@ -18,13 +18,12 @@
 .sechead h2, .sechead h3 { flex: 1; font-size: var(--t-s); }
 .sidebar .sechead { padding: 0 6px 0 10px; margin-top: var(--s4); }
 .sidebar .sechead .n { padding-right: 4px; }
-#roots { max-height: 22dvh; overflow-y: auto; }
-#roots li { display: flex; align-items: center; gap: 6px; padding: 3px 6px 3px 10px; min-height: 32px; border-radius: var(--r-m); }
-#roots .grow { line-height: 1.25; }
-#roots .name, #roots .where { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#roots .where { font-size: var(--t-xs); color: var(--muted); }
-#roots .gone { color: var(--danger); font-size: var(--t-s); }
-#roots .n { color: var(--muted); font-size: var(--t-s); }
+#folder { display: flex; align-items: center; gap: 6px; padding: 3px 6px 3px 10px; min-height: 32px; border-radius: var(--r-m); }
+#folder .grow { line-height: 1.25; }
+#folder .name, #folder .where { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#folder .where { font-size: var(--t-xs); color: var(--muted); }
+#folder .gone { color: var(--danger); font-size: var(--t-s); }
+#folder .n { color: var(--muted); font-size: var(--t-s); }
 .sidebar .tagsec { flex: 1 1 0; min-height: 120px; display: flex; flex-direction: column; }
 .tagsec .fieldbox { margin: 2px 2px var(--s2); flex: none; }
 .tagsec .field { height: 32px; }

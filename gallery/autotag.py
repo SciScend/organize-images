@@ -41,21 +41,22 @@ _LEADING_DATE = re.compile(r"^[\d._\-\s]+(?=\D)")
 
 # ---------------------------------------------------------------- embeddings
 
-def pending(conn: sqlite3.Connection, model_name: str) -> list[sqlite3.Row]:
+def pending(conn: sqlite3.Connection, model_name: str, folder: str = "") -> list[sqlite3.Row]:
+    here, params = db.in_folder(folder)
     return conn.execute(
         "SELECT i.id, i.path, i.mtime, i.rotation FROM images i "
         "LEFT JOIN embeddings e ON e.image_id = i.id "
-        "WHERE i.missing = 0 AND (e.image_id IS NULL OR e.model != ? OR e.mtime != i.mtime) "
+        f"WHERE i.missing = 0 AND {here} AND (e.image_id IS NULL OR e.model != ? OR e.mtime != i.mtime) "
         "ORDER BY i.id",
-        (model_name,),
+        (*params, model_name),
     ).fetchall()
 
 
-def embed_pending(conn, model, progress=None, stop: threading.Event | None = None) -> int:
+def embed_pending(conn, model, progress=None, stop: threading.Event | None = None, folder: str = "") -> int:
     """Compute embeddings for new or changed photos. Returns how many were done."""
     from .ai import to_blob
 
-    rows = pending(conn, model.name)
+    rows = pending(conn, model.name, folder)
     done = 0
     with ThreadPoolExecutor(max_workers=4) as pool:
         for start in range(0, len(rows), BATCH):
@@ -157,7 +158,8 @@ def learned_tags(conn, ids, X, settings) -> dict[tuple[int, str], float]:
 
 
 def folder_tag_names(path: str, roots: list[str]) -> list[str]:
-    root = max((r for r in roots if path.startswith(r.rstrip(os.sep) + os.sep)), key=len, default=None)
+    # the outermost one: opening a subfolder on its own must not take tags from its photos
+    root = min((r for r in roots if db.is_under(path, r)), key=len, default=None)
     if root is None:
         return []
     rel = Path(path).relative_to(root).parent.parts
@@ -238,7 +240,10 @@ def retag(conn, model=None) -> dict:
 # ---------------------------------------------------------------- background worker
 
 class AutoTagger:
-    """Runs embedding + retagging in a background thread, one job at a time."""
+    """Runs embedding + retagging in a background thread, one job at a time.
+
+    New photos are recognised and read only in the open folder. The tags are then
+    recomputed for all folders, from what is already known about them."""
 
     def __init__(self, db_path, cache_dir, model_name: str | None = None):
         from .ai import DEFAULT_MODEL, available
@@ -252,7 +257,10 @@ class AutoTagger:
         self._wake = threading.Event()
         self._full = False
         self._due = 0.0
+        self.folder = ""  # the open folder, "" is all of them
         self._stop = threading.Event()
+        self._interrupt = threading.Event()  # stop, or another folder was opened
+        self._working = False
         self._thread = threading.Thread(target=self._loop, name="autotag", daemon=True)
 
     def start(self):
@@ -262,7 +270,20 @@ class AutoTagger:
 
     def stop(self):
         self._stop.set()
+        self._interrupt.set()
         self._wake.set()
+
+    @property
+    def busy(self) -> bool:
+        """True while there is work that closing the program would cut off."""
+        return self._thread.is_alive() and (self._working or self._wake.is_set())
+
+    def open_folder(self, folder: str):
+        """Work on this folder from now on. The rest of the old one waits until it is opened again."""
+        if folder != self.folder:
+            self.folder = folder
+            self._interrupt.set()
+        self.request(full=True)
 
     def request(self, full: bool = True, delay: float = 0.0):
         """full: embed new photos first; otherwise only recompute tags (after edits)."""
@@ -280,10 +301,13 @@ class AutoTagger:
             self._wake.wait()
             while time.time() < self._due and not self._stop.is_set():
                 time.sleep(0.2)
+            self._interrupt.clear()
             if self._stop.is_set():
                 return
+            self._working = True
             self._wake.clear()
             full, self._full = self._full, False
+            folder = self.folder
             conn = db.connect(self.db_path)
             try:
                 model = None
@@ -292,15 +316,19 @@ class AutoTagger:
                         self._set(state="loading", message="Зареждане на модела…")
                     model = get_model(self.model_name, self.cache_dir)
                     if full:
-                        self._set(state="embedding", done=0, total=len(pending(conn, model.name)),
+                        self._set(state="embedding", done=0, total=len(pending(conn, model.name, folder)),
                                   message="Разпознаване на снимките…")
-                        embed_pending(conn, model, lambda d, t: self._set(done=d, total=t), self._stop)
+                        embed_pending(conn, model, lambda d, t: self._set(done=d, total=t), self._interrupt, folder)
+                if self._interrupt.is_set():
+                    continue
                 ocr.sync_files(conn)  # .md files written by Claude or by hand come first
-                if ocr.available()[0] and ocr.pending(conn, limit=1):
+                if ocr.available()[0] and ocr.pending(conn, limit=1, folder=folder):
                     # after embedding: new photos may just have been tagged "документ"
-                    self._set(state="ocr", done=0, total=ocr.count_pending(conn, db.get_settings(conn)),
+                    self._set(state="ocr", done=0, total=ocr.count_pending(conn, db.get_settings(conn), folder),
                               message="Разпознаване на текста…")
-                    ocr.run_pending(conn, lambda d, t: self._set(done=d, total=t), self._stop)
+                    ocr.run_pending(conn, lambda d, t: self._set(done=d, total=t), self._interrupt, folder)
+                    if self._interrupt.is_set():
+                        continue
                 self._set(state="tagging", message="Поставяне на тагове…")
                 stats = retag(conn, model)
                 if model is None:
@@ -312,3 +340,4 @@ class AutoTagger:
                 self._set(state="error", message=f"Грешка при автоматичното тагване: {e}")
             finally:
                 conn.close()
+                self._working = False

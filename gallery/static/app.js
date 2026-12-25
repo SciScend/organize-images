@@ -3,10 +3,12 @@ import { $ } from "/static/ui.js";
 import { clearSelection, closeSide, loadRoots, loadTags, refreshAll, reload, state } from "/static/gallery.js";
 import { viewerKey } from "/static/viewer.js";
 import { onConnection, poll } from "/static/status.js";
+import { quit } from "/static/program.js";
 import "/static/settings.js";
 
 function openHelp() { closeSide(); $("help").showModal(); }
 $("openHelp").onclick = openHelp;
+$("quit").onclick = quit;
 $("qHelp").onclick = openHelp;
 $("helpClose").onclick = () => $("help").close();
 

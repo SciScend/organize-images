@@ -6,6 +6,7 @@ import ipaddress
 import json
 import mimetypes
 import os
+import select
 import threading
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -15,6 +16,7 @@ from urllib.parse import parse_qs, urlparse
 from PIL import Image, ImageOps
 
 from . import db, ocr, verify
+from .session import Session
 
 STATIC = Path(__file__).parent / "static"
 STATIC_TYPES = {
@@ -22,13 +24,13 @@ STATIC_TYPES = {
     ".css": "text/css; charset=utf-8",
     ".js": "text/javascript; charset=utf-8",
     ".svg": "image/svg+xml",
+    ".png": "image/png",
     ".woff2": "font/woff2",
     ".txt": "text/plain; charset=utf-8",
 }
 THUMB_SIZE = 480
 FULL_SIZE = 3200  # a turned photo in the viewer; enough to read a document
 _thumb_lock = threading.Lock()
-_scan_lock = threading.Lock()
 
 
 def make_thumb(src: str, dest: Path, mtime: float, rotation: int = 0, size: int = THUMB_SIZE) -> bool:
@@ -88,7 +90,9 @@ def list_folder(raw: str) -> dict:
             "folders": folders, "photos": photos}
 
 
-def make_handler(db_path: Path, thumbs: Path, tagger=None):
+def make_handler(db_path: Path, thumbs: Path, session: Session):
+    tagger = session.tagger
+
     def kick(full: bool, delay: float = 0.0):
         if tagger is not None:
             tagger.request(full=full, delay=delay)
@@ -145,6 +149,39 @@ def make_handler(db_path: Path, thumbs: Path, tagger=None):
                 return False
             return True
 
+        def _own_page(self) -> bool:
+            """False when another web page sent the request. Programs like curl send neither header."""
+            origin = self.headers.get("Origin")
+            return (self._local_name()
+                    and (origin is None or origin == f"http://{self.headers.get('Host')}")
+                    and self.headers.get("Sec-Fetch-Site") in (None, "same-origin", "none"))
+
+        def _refuse(self):
+            self._error("Заявката не е от прозореца на галерията", HTTPStatus.FORBIDDEN)
+
+        def _window(self):
+            """An answer that never ends while the window is open, so that the program
+            knows when it is closed. The browser drops it by itself."""
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            session.window_opened()
+            try:
+                self.wfile.write(b": open\n\n")
+                self.wfile.flush()
+                while True:
+                    if select.select([self.connection], [], [], 15)[0]:
+                        if not self.connection.recv(1024):
+                            return
+                    else:
+                        self.wfile.write(b": still here\n\n")
+                        self.wfile.flush()
+            except OSError:
+                pass
+            finally:
+                session.window_closed()
+
         def _image_row(self, raw_id: str):
             try:
                 image_id = int(raw_id)
@@ -163,15 +200,24 @@ def make_handler(db_path: Path, thumbs: Path, tagger=None):
             parts = url.path.strip("/").split("/")
 
             if url.path in ("/", "/index.html"):
-                return self._file(STATIC / "index.html", STATIC_TYPES[".html"])
+                return self._file(STATIC / ("index.html" if session.folder else "start.html"), STATIC_TYPES[".html"])
+            if url.path == "/start":
+                return self._file(STATIC / "start.html", STATIC_TYPES[".html"])
             if parts[0] == "static":
                 f = static_file("/".join(parts[1:]))
                 if f is None:
                     return self._error("Няма такъв файл", HTTPStatus.NOT_FOUND)
                 return self._file(f, STATIC_TYPES[f.suffix])
+            if url.path in ("/api/folders", "/api/start", "/api/open", "/api/running", "/api/window") and not self._own_page():
+                return self._refuse()
+            if url.path == "/api/window":
+                return self._window()
+            if url.path == "/api/running":  # asked by a second start of the program
+                session.expect_window()
+                return self._json({"program": "organize-images", "data": str(Path(db_path).resolve().parent)})
+            if url.path == "/api/open":
+                return self._json(session.opening)
             if url.path == "/api/folders":
-                if not self._local_name():
-                    return self._error("Папките се виждат само от този компютър", HTTPStatus.FORBIDDEN)
                 try:
                     return self._json(list_folder(qs.get("path", "")))
                 except ValueError as e:
@@ -209,23 +255,27 @@ def make_handler(db_path: Path, thumbs: Path, tagger=None):
                             sort=qs.get("sort", "newest"),
                             offset=int(qs.get("offset", 0)),
                             limit=min(int(qs.get("limit", 200)), 1000),
+                            folder=session.folder,
                         )
                     )
                 if url.path == "/api/tags":
-                    return self._json(db.tag_counts(conn))
+                    return self._json(db.tag_counts(conn, session.folder))
                 if url.path == "/api/counts":
-                    return self._json(db.view_counts(conn))
+                    return self._json(db.view_counts(conn, session.folder))
                 if url.path == "/api/roots":
                     return self._json(db.roots(conn))
+                if url.path == "/api/start":
+                    return self._json({**session.choices(conn), "busy": session.busy})
                 if url.path == "/api/auto":
                     status = dict(tagger.status) if tagger else {"state": "off", "message": "Изключено"}
                     settings = db.get_settings(conn)
-                    return self._json({"status": status, "settings": settings, "ocr": ocr.status(conn, settings)})
+                    return self._json({"status": status, "settings": settings, "ocr": ocr.status(conn, settings, session.folder),
+                                       "folder": session.folder})
                 if url.path == "/api/ocr/estimate":
                     # how many photos other OCR settings would read, before saving them
                     settings = {**db.get_settings(conn), "ocr_enabled": "1",
                                 **{k: qs[k] for k in ("ocr_scope", "ocr_tags") if k in qs}}
-                    return self._json(ocr.status(conn, settings))
+                    return self._json(ocr.status(conn, settings, session.folder))
                 if parts[:2] == ["api", "text"] and len(parts) == 3 and parts[2].isdigit():
                     image_id = int(parts[2])
                     return self._json({**ocr.text_of(conn, image_id), "verify": verify.status(image_id),
@@ -240,11 +290,26 @@ def make_handler(db_path: Path, thumbs: Path, tagger=None):
 
         # ------------------------------------------------ POST
         def do_POST(self):
+            if not self._own_page():
+                return self._refuse()
             try:
                 body = self._body()
             except (ValueError, UnicodeDecodeError):
                 return self._error("Невалидни данни")
             path = urlparse(self.path).path
+            if path == "/api/open":
+                folder = body.get("path")
+                if not isinstance(folder, str) or not os.path.isabs(folder):
+                    return self._error("Напишете целия път до папката")
+                session.open(folder)
+                return self._json({"ok": True})
+            if path == "/api/open/cancel":
+                session.cancel()
+                return self._json({"ok": True})
+            if path == "/api/quit":
+                self._json({"ok": True})
+                self.wfile.flush()
+                return session.stop()
             conn = self._conn()
             try:
                 if path in ("/api/tags/add", "/api/tags/remove"):
@@ -286,10 +351,10 @@ def make_handler(db_path: Path, thumbs: Path, tagger=None):
                 if path == "/api/roots":
                     try:
                         root = db.add_root(conn, body.get("path", ""))
+                        with session.scan_lock:
+                            stats = db.scan_root(conn, root)
                     except ValueError as e:
                         return self._error(str(e))
-                    with _scan_lock:
-                        stats = db.scan_root(conn, root)
                     kick(full=True)
                     return self._json({"ok": True, "root": root, "stats": stats})
                 if path == "/api/roots/remove":
@@ -297,8 +362,11 @@ def make_handler(db_path: Path, thumbs: Path, tagger=None):
                     kick(full=False)
                     return self._json({"ok": True})
                 if path == "/api/scan":
-                    with _scan_lock:
-                        stats = db.scan_all(conn)
+                    try:
+                        with session.scan_lock:
+                            stats = db.scan_root(conn, session.folder) if session.folder else db.scan_all(conn)
+                    except ValueError as e:
+                        return self._error(str(e))
                     stats["texts"] = ocr.sync_files(conn)
                     kick(full=True)
                     return self._json({"ok": True, "stats": stats})
@@ -370,7 +438,9 @@ def make_handler(db_path: Path, thumbs: Path, tagger=None):
     return Handler
 
 
-def serve(db_path: Path, thumbs: Path, host: str, port: int, tagger=None) -> ThreadingHTTPServer:
-    httpd = ThreadingHTTPServer((host, port), make_handler(db_path, thumbs, tagger))
+def serve(db_path: Path, thumbs: Path, host: str, port: int, session: Session | None = None) -> ThreadingHTTPServer:
+    session = session or Session(db_path)
+    httpd = ThreadingHTTPServer((host, port), make_handler(db_path, thumbs, session))
     httpd.daemon_threads = True
+    session.stop = httpd.shutdown
     return httpd

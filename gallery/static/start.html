@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="bg">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Галерия</title>
+<link rel="icon" href="/static/favicon.svg">
+<link rel="preload" href="/static/sofia-sans.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/static/ui.css">
+<link rel="stylesheet" href="/static/start.css">
+<script type="module" src="/static/start.js"></script>
+</head>
+<body>
+<div class="bar"><button class="btn quiet" id="back" type="button" title="Назад към галерията (Esc)" hidden><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#arrow-left"/></svg>Към снимките</button></div>
+<main class="start">
+  <header>
+    <img src="/static/favicon.svg" width="72" height="72" alt="">
+    <h1>Галерия</h1>
+  </header>
+  <div class="screen" id="screen"></div>
+</main>
+<footer><button class="btn quiet" id="quit" type="button"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#power"/></svg>Затвори програмата</button></footer>
+<noscript>Галерията работи с JavaScript. Включете го в браузъра.</noscript>
+</body>
+</html>

@@ -58,6 +58,11 @@ def status(image_id: int) -> dict | None:
         return dict(job) if job else None
 
 
+def running() -> bool:
+    with _lock:
+        return any(j["state"] == "running" for j in _jobs.values())
+
+
 def _halves(src: str, rotation: int, work: Path) -> list[Path]:
     work.mkdir(parents=True, exist_ok=True)
     stem = f"{Path(src).stem}_{rotation}"

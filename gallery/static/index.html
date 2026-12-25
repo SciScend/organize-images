@@ -25,11 +25,11 @@
       <button type="button" class="item" data-view="check_text"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#file-text"/></svg><span class="grow">Текст за проверка</span><span class="n" data-count="check_text"></span></button>
     </nav>
     <section class="folders">
-      <div class="sechead"><h2>Папки</h2>
-        <button class="btn quiet s only" id="rescan" type="button" title="Пресканирай всички папки" aria-label="Пресканирай всички папки"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#refresh-cw"/></svg></button>
-        <button class="btn quiet s only" id="addRoot" type="button" title="Добави папка" aria-label="Добави папка"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#folder-plus"/></svg></button>
+      <div class="sechead"><h2>Папка</h2>
+        <button class="btn quiet s only" id="rescan" type="button" title="Пресканирай папката" aria-label="Пресканирай папката"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#refresh-cw"/></svg></button>
       </div>
-      <ul id="roots"></ul>
+      <div id="folder"></div>
+      <button type="button" class="item" id="changeFolder"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#folder-open"/></svg><span class="grow">Смени папката</span></button>
     </section>
     <section class="tagsec">
       <div class="sechead"><h2>Тагове</h2><span class="n" id="tagTotal"></span></div>
@@ -40,6 +40,7 @@
       <button type="button" class="item" id="autoStatus"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#sparkles"/></svg><span class="grow"><span id="autoText">Автоматично тагване</span><span class="progress" id="autoBar" hidden><i></i></span></span></button>
       <button type="button" class="item" id="openSettings"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#settings"/></svg><span class="grow">Настройки</span></button>
       <button type="button" class="item" id="openHelp" aria-keyshortcuts="?"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#circle-question-mark"/></svg><span class="grow">Помощ и клавиши</span></button>
+      <button type="button" class="item" id="quit"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#power"/></svg><span class="grow">Затвори програмата</span></button>
     </div>
   </aside>
   <div class="shade" id="shade" hidden></div>

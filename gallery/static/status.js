@@ -1,6 +1,6 @@
 // The state of the automatic tagging in the background, asked from time to time.
 import { $, api } from "/static/ui.js";
-import { loadTags, refreshLoaded, state } from "/static/gallery.js";
+import { loadTags, otherFolder, refreshLoaded, state } from "/static/gallery.js";
 import { renderViewerText, textDirty } from "/static/viewer.js";
 import { settingsStatus } from "/static/settings.js";
 
@@ -24,7 +24,8 @@ export async function poll() {
   clearTimeout(timer);
   let next = 10000;
   try {
-    const { status: st, ocr } = await api("/api/auto");
+    const { status: st, ocr, folder } = await api("/api/auto");
+    otherFolder(folder);
     setInfo(st, ocr);
     $("bulkOcr").hidden = !ocr.available;
     const busy = ["loading", "embedding", "ocr", "tagging"].includes(st.state), bad = st.state === "error";

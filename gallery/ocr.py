@@ -130,26 +130,28 @@ def _scope_sql(settings: dict) -> tuple[str, list]:
     )
 
 
-def pending(conn: sqlite3.Connection, settings: dict | None = None, limit: int = -1) -> list[sqlite3.Row]:
+def pending(conn: sqlite3.Connection, settings: dict | None = None, limit: int = -1, folder: str = "") -> list[sqlite3.Row]:
     """Photos to read: in scope or requested by hand, and not read since they last changed.
     Photos whose text comes from a text file are never read again."""
     scope, params = _scope_sql(settings or db.get_settings(conn))
+    here, where = db.in_folder(folder)
     return conn.execute(
         "SELECT i.id, i.path, i.mtime, i.rotation FROM images i LEFT JOIN ocr o ON o.image_id = i.id "
-        f"WHERE i.missing = 0 AND o.file_mtime IS NULL AND (i.id IN (SELECT image_id FROM ocr_requests) "
+        f"WHERE i.missing = 0 AND {here} AND o.file_mtime IS NULL AND (i.id IN (SELECT image_id FROM ocr_requests) "
         f"OR (({scope}) AND (o.image_id IS NULL OR o.mtime != i.mtime))) "
         "ORDER BY i.id LIMIT ?",
-        [*params, limit],
+        [*where, *params, limit],
     ).fetchall()
 
 
-def count_pending(conn: sqlite3.Connection, settings: dict) -> int:
+def count_pending(conn: sqlite3.Connection, settings: dict, folder: str = "") -> int:
     scope, params = _scope_sql(settings)
+    here, where = db.in_folder(folder)
     return conn.execute(
         "SELECT COUNT(*) FROM images i LEFT JOIN ocr o ON o.image_id = i.id "
-        f"WHERE i.missing = 0 AND o.file_mtime IS NULL AND (i.id IN (SELECT image_id FROM ocr_requests) "
+        f"WHERE i.missing = 0 AND {here} AND o.file_mtime IS NULL AND (i.id IN (SELECT image_id FROM ocr_requests) "
         f"OR (({scope}) AND (o.image_id IS NULL OR o.mtime != i.mtime)))",
-        params,
+        [*where, *params],
     ).fetchone()[0]
 
 
@@ -159,10 +161,10 @@ def request(conn: sqlite3.Connection, image_ids: list[int]) -> None:
         conn.executemany("INSERT OR IGNORE INTO ocr_requests(image_id) VALUES (?)", [(int(i),) for i in image_ids])
 
 
-def status(conn: sqlite3.Connection, settings: dict | None = None) -> dict:
+def status(conn: sqlite3.Connection, settings: dict | None = None, folder: str = "") -> dict:
     ok, why = available()
     settings = settings or db.get_settings(conn)
-    n = count_pending(conn, settings)
+    n = count_pending(conn, settings, folder)
     return {
         "available": ok,
         "message": why,
@@ -298,13 +300,13 @@ def sync_files(conn: sqlite3.Connection) -> int:
     return changed + len(gone)
 
 
-def run_pending(conn, progress=None, stop: threading.Event | None = None) -> int:
+def run_pending(conn, progress=None, stop: threading.Event | None = None, folder: str = "") -> int:
     """Read all pending photos. Settings are re-checked as results come in, so
     switching OCR off stops the run. Returns how many were read."""
     done = 0
     with ThreadPoolExecutor(max_workers=WORKERS) as pool:
         # all photos are queued at once so that one slow page never idles the workers
-        while rows := pending(conn):
+        while rows := pending(conn, folder=folder):
             futures = {pool.submit(read_text, r["path"], r["rotation"]): r for r in rows}
             ready: list[tuple[sqlite3.Row, str]] = []
             for f in as_completed(futures):
@@ -314,7 +316,7 @@ def run_pending(conn, progress=None, stop: threading.Event | None = None) -> int
                 if len(ready) >= WORKERS * 2:
                     done += _save(conn, ready)
                     ready = []
-                    still = {r["id"] for r in pending(conn)}
+                    still = {r["id"] for r in pending(conn, folder=folder)}
                     if stop is not None and stop.is_set():
                         still = set()
                     for g, r in futures.items():

@@ -6,6 +6,7 @@ Hugging Face into the data folder and then used offline.
 
 from __future__ import annotations
 
+import importlib.util
 import os
 import threading
 
@@ -101,10 +102,9 @@ def from_blob(blob: bytes) -> np.ndarray:
 
 
 def available() -> tuple[bool, str]:
-    try:
-        import torch  # noqa: F401
-        import transformers  # noqa: F401
-    except ImportError as e:
-        return False, f"Липсва библиотека за автоматично тагване: {e.name}"
+    # only looked for: importing them takes seconds, and the window must open at once
+    for name in ("torch", "transformers"):
+        if importlib.util.find_spec(name) is None:
+            return False, f"Липсва библиотека за автоматично тагване: {name}"
     return True, ""
 
