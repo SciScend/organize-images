@@ -11,8 +11,8 @@ state in six window sizes and both themes, and writes:
 - the problems, on the screen.
 
 The exit code is 0 when there is nothing to fix, 1 when there are two scroll bars inside or next to each
-other, a page that scrolls sideways, too little contrast, or a button that no scrolling can bring into
-the window, and 2 when a screen could not be reached.
+other, a page that scrolls sideways, too little contrast, an error in the page, or a button that no
+scrolling can bring into the window, and 2 when a screen could not be reached.
 Clipped text, covered or small buttons and missing names are printed too, but do not change the code.
 
 Options for a part of it: --size 1440x900 --theme dark --screen viewer (part of a name; each may repeat).
@@ -396,6 +396,11 @@ MEASURE = r"""
       if (parseFloat(cs.fontSize) < 12.99 && text) out.small.push({ ...at, size: cs.fontSize });
     }
     if (!e.matches(press) || off(e)) continue;
+    if (e.placeholder && !e.value) {  // the hint in an empty field
+      const pen = document.createElement('canvas').getContext('2d'); pen.font = `${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
+      const over = pen.measureText(e.placeholder).width - (r.width - ['paddingLeft', 'paddingRight', 'borderLeftWidth', 'borderRightWidth'].reduce((n, k) => n + parseFloat(cs[k]), 0));
+      if (over > 1) out.clipped.push({ ...at, how: 'hint', by: Math.round(over) });
+    }
     const label = (e.labels && [...e.labels].map((l) => l.textContent).join(' ')) || '';
     if (!(e.getAttribute('aria-label') || e.getAttribute('aria-labelledby') || label.trim() || (e.tagName !== 'SELECT' && e.innerText?.trim()) || e.title)) out.names.push(at);
     if (Math.min(r.width, r.height) < opt.least) out.tiny.push({ ...at, size: `${Math.round(r.width)}x${Math.round(r.height)}` });
@@ -744,6 +749,38 @@ def view_review_by_tag(w):
 
 
 @screen()
+def view_review_error(w):
+    """With no photos on the screen there is nothing to review and to select."""
+    w.go()
+    w.view("review")
+    w.p.wait_for_selector("#startReview:not([hidden])")
+    w.say("/api/images", 500, {"error": "Нещо се обърка в програмата. Подробностите са в дневника."})
+    w.search("Етикети")
+    w.p.wait_for_selector("#startReview", state="hidden")
+    w.p.wait_for_selector("#selAll:disabled")
+
+
+@screen()
+def view_review_by_tag_error(w):
+    """The answers in the bar are for the photos on the screen, not for the ones before them."""
+    view_review_by_tag(w)
+    w.say("/api/images", 500, {"error": "Нещо се обърка в програмата. Подробностите са в дневника."})
+    w.p.select_option("#byTag", index=2)
+    w.p.wait_for_selector("#empty:not([hidden])")
+    w.p.wait_for_selector("#decide", state="hidden")
+
+
+@screen(settle=False)
+def view_review_loading(w):
+    w.go()
+    w.view("review")
+    w.hold("/api/images")
+    w.p.fill("#q", "Етикети")
+    w.p.wait_for_selector(".skeleton")
+    w.click("#startReview")  # nothing to open yet
+
+
+@screen()
 def view_check_text(w):
     w.go()
     w.view("check_text")
@@ -883,6 +920,11 @@ def tags_merge_two(w):
         w.p.locator(".tagcard .mark").nth(i).click()
     w.click("#tmMerge")
     w.p.wait_for_function("() => document.querySelector('dialog[open] .touched').textContent")
+    for _ in range(8):  # only with the keyboard: Tab comes to the button and changes nothing on the way
+        if w.p.evaluate("document.activeElement.matches('dialog[open] footer .primary')"):
+            return
+        w.p.keyboard.press("Tab")
+    raise AssertionError("Tab does not come to the button that merges")
 
 
 @screen()
@@ -1262,7 +1304,7 @@ def report(results: list[dict]) -> int:
     broken = [r for r in results if r["failed"]]
     for r in results:
         for e in r["errors"]:
-            add("errors in the page", e, f"{r['screen']} {r['size']}")
+            add("ERRORS IN THE PAGE", e, f"{r['screen']} {r['size']}")
         for theme, m in r["themes"].items():
             at, wide = f"{r['screen']} {r['size']}", f"{r['screen']} {r['size']} {theme}"
             for p in m["pairs"]:
