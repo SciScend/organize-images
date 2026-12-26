@@ -449,8 +449,9 @@ _NEWEST = "COALESCE(i.taken, datetime(i.mtime, 'unixepoch')) DESC, i.path"
 
 def all_tags(conn: sqlite3.Connection, thumbs: int = 4, folder: Folder = "") -> list[dict]:
     """Every tag that is on a photo in any folder, for putting the tags in order. `gone` of its photos
-    are not there now, and `away` are outside the open folders. `new`: Opus made it up and the user has not used the name yet. `thumbs` are the
-    first few photos, the ones that wait for an answer before the others."""
+    are not there now, and `away` are outside the open folders. `new`: Opus made it up and the user has
+    not used the name yet. `thumbs` are the first few photos, the ones that wait for an answer before
+    the others."""
     here, params = in_folder(folder)
     out = {r[0]: {"name": r[1], "count": r[2], "auto": r[3], "gone": r[4], "away": r[5], "rules": r[6], "vocab": bool(r[7]), "new": bool(r[8]), "thumbs": []}
            for r in conn.execute(
