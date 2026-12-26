@@ -53,4 +53,6 @@ button.open:focus-visible { outline-offset: -2px; }
 @media (max-width: 640px) {
   .start { padding-top: var(--s4); }
   .main { padding: var(--s4); gap: var(--s3); }
+  /* with a finger there is no tooltip with the whole name */
+  .known .name, .known .where { white-space: normal; overflow-wrap: anywhere; }
 }

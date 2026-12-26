@@ -214,6 +214,17 @@ def make_handler(db_path: Path, thumbs: Path, session: Session):
         def _error(self, msg, status=HTTPStatus.BAD_REQUEST):
             self._json({"error": msg}, status)
 
+        def _page(self, name: str):
+            """A page with the icons in it: they are then there also when the program has stopped."""
+            html, icons = ((STATIC / f).read_text("utf-8") for f in (name, "icons.svg"))
+            data = html.replace("<!-- icons.svg -->", icons).encode()
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", STATIC_TYPES[".html"])
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-cache")
+            self.end_headers()
+            self.wfile.write(data)
+
         def _file(self, path: str | Path, ctype: str | None = None, cache: bool = False):
             try:
                 data = Path(path).read_bytes()
@@ -315,9 +326,9 @@ def make_handler(db_path: Path, thumbs: Path, session: Session):
             parts = url.path.strip("/").split("/")
 
             if url.path in ("/", "/index.html"):
-                return self._file(STATIC / ("index.html" if session.folders else "start.html"), STATIC_TYPES[".html"])
+                return self._page("index.html" if session.folders else "start.html")
             if url.path == "/start":
-                return self._file(STATIC / "start.html", STATIC_TYPES[".html"])
+                return self._page("start.html")
             if parts[0] == "static":
                 f = static_file("/".join(parts[1:]))
                 if f is None:
@@ -355,6 +366,8 @@ def make_handler(db_path: Path, thumbs: Path, session: Session):
                 else:
                     dest = thumbs / f"{row['id'] // 1000}" / name
                     ok = make_thumb(row["path"], dest, row["mtime"], rot)
+                if not ok and not os.path.exists(row["path"]):
+                    return self._error("Файлът не е на мястото си", HTTPStatus.NOT_FOUND)
                 if not ok:
                     return self._error("Миниатюрата не може да се създаде", HTTPStatus.INTERNAL_SERVER_ERROR)
                 return self._file(dest, "image/jpeg", cache=True)
@@ -387,7 +400,7 @@ def make_handler(db_path: Path, thumbs: Path, session: Session):
                 if url.path == "/api/tags":
                     return self._json(db.tag_counts(conn, session.scope, kind))
                 if url.path == "/api/tags/all":
-                    return self._json(db.all_tags(conn))
+                    return self._json(db.all_tags(conn, folder=session.scope))
                 if url.path == "/api/tags/photos":
                     return self._json(db.tag_photos(conn, qs.get("tag", "")))
                 if url.path == "/api/backups":
@@ -501,7 +514,7 @@ def make_handler(db_path: Path, thumbs: Path, session: Session):
                         raise Problem("Въведете ново име")
                     return self._changed(conn, f"преименуване на {old}", None, [old, new], lambda: db.rename_tag(conn, old, new))
                 if path == "/api/tags/affected":  # asked before a merge or a delete
-                    return self._json(db.affected(conn, self._tag_names(body)))
+                    return self._json(db.affected(conn, self._tag_names(body), session.scope))
                 if path == "/api/tags/merge":
                     names, into = self._tag_names(body), db.normalize_tag(self._words(body, "into"))
                     if not into:
@@ -516,9 +529,10 @@ def make_handler(db_path: Path, thumbs: Path, session: Session):
                         done = session.undo.run(conn, None if body.get("id") is None else self._number(body["id"]))
                     except ValueError as e:
                         raise Problem(str(e)) from None
-                    kick(full=False, delay=3)
+                    kick(full=done["turned"], delay=3)
                     return self._json({"ok": True, **done, "kinds": kinds.of(conn, done["ids"]) if done["kinds"] else {},
-                                       "tags": {} if done["global"] or done["kinds"] else db.tags_for(conn, done["ids"])})
+                                       "rotation": db.rotations(conn, done["ids"]) if done["turned"] else {},
+                                       "tags": {} if done["global"] or done["kinds"] or done["turned"] else db.tags_for(conn, done["ids"])})
                 if path == "/api/kind":
                     ids, kind = self._ids(conn, body), self._words(body, "kind")
                     step = session.undo.before_kinds(conn, "смяна на вида", ids)
@@ -535,10 +549,11 @@ def make_handler(db_path: Path, thumbs: Path, session: Session):
                     backup.make(conn, db_path)
                     return self._json({"ok": True, "copies": backup.copies(db_path)})
                 if path == "/api/rotate":
-                    ids = self._ids(conn, body)
-                    rotation = db.rotate(conn, ids, self._number(body.get("degrees", 90), "ъгъл", -360))
+                    ids, degrees = self._ids(conn, body), self._number(body.get("degrees", 90), "ъгъл", -360)
+                    step = session.undo.before_turn(conn, "завъртане", ids)
+                    rotation = db.rotate(conn, ids, degrees)
                     kick(full=True, delay=2)  # recognise again, after a burst of turns
-                    return self._json({"ok": True, "rotation": rotation})
+                    return self._json({"ok": True, "undo": step, "rotation": rotation})
                 if path == "/api/roots":
                     try:
                         if not self._words(body, "path").strip():

@@ -1,4 +1,4 @@
-"""Taking back the last actions on tags and kinds.
+"""Taking back the last actions on tags, kinds and rotation.
 
 Before an action the rows it can touch are remembered as they are. Taking it back
 puts exactly these rows in place again, with the removed tags that the program
@@ -44,7 +44,7 @@ class Undo:
     def before_tags(self, conn: sqlite3.Connection, label: str, ids: list[int] | None, tags: list[str] | None) -> int:
         """Remember these tags on these photos. ids=None also remembers what a rename or
         a delete changes elsewhere: vocabulary, rules and names of folders."""
-        step = {"label": label, "ids": ids, "tags": tags, "links": [], "rejected": [], "kinds": []}
+        step = {"label": label, "ids": ids, "tags": tags, "links": [], "rejected": [], "kinds": [], "turns": []}
         for where, params in _where(ids, tags):
             for sql, key in zip(_LINKS, ("links", "rejected")):
                 step[key] += [tuple(r) for r in conn.execute(sql + where, params)]
@@ -62,7 +62,11 @@ class Undo:
             part = ids[i:i + _PART]
             rows += [tuple(r) for r in conn.execute(
                 f"SELECT kind, kind_by, id FROM images WHERE id IN ({','.join('?' * len(part))})", part)]
-        return self._push({"label": label, "ids": ids, "tags": [], "links": [], "rejected": [], "alias": [], "kinds": rows})
+        return self._push({"label": label, "ids": ids, "tags": [], "links": [], "rejected": [], "alias": [], "kinds": rows, "turns": []})
+
+    def before_turn(self, conn: sqlite3.Connection, label: str, ids: list[int]) -> int:
+        rows = [(rotation, i) for i, rotation in db.rotations(conn, ids).items()]
+        return self._push({"label": label, "ids": ids, "tags": [], "links": [], "rejected": [], "alias": [], "kinds": [], "turns": rows})
 
     def _push(self, step: dict) -> int:
         with self._lock:
@@ -88,13 +92,17 @@ class Undo:
                 self._put_back(conn, step)
             self._stack.pop()
         ids = step["ids"] if step["ids"] is not None else sorted({r[0] for r in step["links"] + step["rejected"]})
-        return {"label": step["label"], "ids": ids, "global": step["ids"] is None, "kinds": bool(step["kinds"])}
+        return {"label": step["label"], "ids": ids, "global": step["ids"] is None, "kinds": bool(step["kinds"]), "turned": bool(step["turns"])}
 
     @staticmethod
     def _put_back(conn: sqlite3.Connection, step: dict) -> None:
         ids, tags = step["ids"], step["tags"]
         if step["kinds"]:
             conn.executemany("UPDATE images SET kind = ?, kind_by = ? WHERE id = ?", step["kinds"])
+            return
+        if step["turns"]:
+            conn.executemany("UPDATE images SET rotation = ? WHERE id = ?", step["turns"])
+            db.look_again(conn, ids)
             return
         for where, params in _where(ids, tags):
             conn.execute(f"DELETE FROM image_tags AS x WHERE {where}", params)

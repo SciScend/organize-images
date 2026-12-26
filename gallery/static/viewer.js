@@ -1,6 +1,6 @@
 // The opened photo: showing, zooming and turning it, its tags, and the text read from it.
-import { $, api, ask, btn, el, fail, icon, keepFocus, note, number, splitTags, store, toast } from "/static/ui.js";
-import { changeKind, changeTags, focusPhoto, imageUrl, loadMore, photoTag, requestOcr, rotate, showSimilar, sizeOf, state, suggestionRows, thumbUrl } from "/static/gallery.js";
+import { $, api, ask, btn, dateText, el, fail, icon, keepFocus, note, number, sentence, splitTags, store, toast } from "/static/ui.js";
+import { changeKind, changeTags, focusPhoto, imageUrl, loadMore, photoTag, requestOcr, rotate, showSimilar, sizeOf, state, suggestionRows, thumbUrl, undo } from "/static/gallery.js";
 import { ocrInfo, pollSoon } from "/static/status.js";
 
 const open = () => state.guest || state.items[state.viewIndex];
@@ -15,7 +15,7 @@ export function openViewer(index) {
 export async function closeViewer() {
   if (!(await leaveText())) return;
   const last = state.viewIndex;
-  $("viewer").hidden = true; $("viewer").classList.remove("doc"); $("app").inert = false;
+  $("viewer").hidden = true; $("viewer").classList.remove("doc"); $("app").inert = false; shown = null;
   state.viewIndex = -1; state.guest = null; resetZoom(); $("vText").replaceChildren();
   focusPhoto(last);
 }
@@ -25,6 +25,12 @@ async function step(d) {
   if (i >= state.items.length && !state.done) await loadMore();
   if (i < 0 || i >= state.items.length || state.viewIndex < 0) return;
   state.viewIndex = i; state.guest = null; pick = 0; renderViewer();
+}
+// The photo whose change was taken back, when it is in the list.
+export async function showInViewer(it) {
+  const listed = state.byId.get(it.id);
+  if (!listed || open() === it || !(await leaveText()) || state.viewIndex < 0) return;
+  state.viewIndex = listed.index; state.guest = null; pick = 0; renderViewer();
 }
 // Another copy of the opened file. It may be in the list, or left out of it by the search.
 async function openCopy(it) {
@@ -49,9 +55,10 @@ async function nextToReview() {
   if (i < 0) { await closeViewer(); return toast("Всички предложения са прегледани"); }
   state.viewIndex = i; state.guest = null; pick = 0; renderViewer();
 }
-let slow;
+let slow, shown = null;
 export function renderViewer() {
   const it = open(), img = $("vImg");
+  if (shown !== it.id) { shown = it.id; document.querySelector(".vpanel").scrollTop = 0; }
   if (img.dataset.of !== imageUrl(it)) {
     img.dataset.of = imageUrl(it); img.hidden = false;
     img.classList.add("turning"); img.src = imageUrl(it); resetZoom(); message();
@@ -62,7 +69,7 @@ export function renderViewer() {
   $("vPos").textContent = state.guest ? "извън списъка" : `${number(state.viewIndex + 1)} от ${number(state.total)}`;
   const [w, h] = sizeOf(it);
   const line = (k, v) => v && [el("dt", {}, k), el("dd", {}, v)];
-  $("vInfo").replaceChildren(...[line("Път", it.path), line("Размер", w && `${w} x ${h}`), line("Снимана", it.taken)].filter(Boolean).flat());
+  $("vInfo").replaceChildren(...[line("Път", it.path), line("Размер", w && `${w} x ${h}`), line("Снимана", it.taken && dateText(it.taken))].filter(Boolean).flat());
   $("vOpen").href = imageUrl(it);
   $("vPrev").disabled = state.viewIndex === 0 && !state.guest;
   $("vNext").disabled = state.viewIndex >= state.total - 1;
@@ -85,11 +92,27 @@ $("vImg").addEventListener("error", () => {
   if (!open()) return;
   clearTimeout(slow);
   const img = $("vImg"); img.classList.remove("turning");
-  if (img.getAttribute("src").startsWith("/image/")) {
-    img.src = thumbUrl(open());  // TIFF for example: browsers do not show it, but the thumbnail works
-    message("Браузърът не може да покаже този файл. Вижда се малкото му копие.", "warn", "triangle-alert");
-  } else { img.hidden = true; message("Файлът не може да се отвори. Може да е преместен, изтрит или повреден.", "err", "image-off"); }
+  if (img.getAttribute("src").startsWith("/image/")) img.src = thumbUrl(open());  // TIFF for example: browsers do not show it, but the thumbnail works
+  else img.hidden = true;
+  explain(open());
 });
+// The browser says only that the photo did not come. The server knows whether the file is there.
+async function explain(it) {
+  const url = imageUrl(it), give = new AbortController();
+  let status = 0;
+  try { status = (await fetch(url, { cache: "no-store", signal: give.signal })).status; give.abort(); } catch (e) { /* no answer */ }
+  if (!open() || imageUrl(open()) !== url) return;  // moved on meanwhile
+  const small = $("vImg").hidden ? "" : " Вижда се малкото му копие.";
+  if (!status) message(small ? "Няма връзка с галерията. Вижда се малкото копие на снимката." : "Няма връзка с галерията.", "err", "unplug");
+  else if (status === 404) message(`Файлът не е на мястото си.${small || " Може да е преместен или изтрит."}`, small ? "warn" : "err", small ? "triangle-alert" : "image-off");
+  else if (small) message(`Браузърът не може да покаже този файл.${small}`, "warn", "triangle-alert");
+  else message("Файлът не може да се отвори. Може да е повреден.", "err", "image-off");
+}
+// the connection is back: the photo may come now
+export function loadAgain() {
+  if (state.viewIndex < 0 || $("vMsg").hidden) return;
+  delete $("vImg").dataset.of; renderViewer();
+}
 
 // ---------------------------------------------------------------- tags
 export function renderViewerTags() {
@@ -102,12 +125,12 @@ export function renderViewerTags() {
   keepFocus($("vSuggest"), () => {
     $("vSuggest").hidden = !it.auto.length; $("vConfirm").hidden = it.auto.length < 2;
     pick = Math.max(0, Math.min(pick, it.auto.length - 1));
-    const rows = suggestionRows(it);
+    const rows = suggestionRows(it, (action, t) => { pick = it.auto.indexOf(t); return answer(action); });
     if (rows[pick]) rows[pick].classList.add("now");
     $("vSuggestions").replaceChildren(...rows);
   }, () => $("viewer"));
 }
-// The marked suggestion is answered with Y and N. When the last one is answered in "За преглед",
+// The marked suggestion is answered with Y and N, and every one with its buttons. When the last one is answered in "За преглед",
 // the next photo comes by itself.
 let pick = 0, answering = false;
 async function answer(action) {
@@ -116,7 +139,13 @@ async function answer(action) {
   answering = true;
   const tags = action === "all" ? [] : [it.auto[pick]];
   try {
-    if (await changeTags(action === "remove" ? "remove" : "confirm", [it.id], tags) && open() === it && !it.auto.length && state.view === "review") await nextToReview();
+    const n = it.auto.length, done = await changeTags(action === "remove" ? "remove" : "confirm", [it.id], tags);
+    if (!done) return;
+    const last = open() === it && !it.auto.length && state.view === "review";  // the next photo hides what was done
+    if (action === "all" || (last && action === "confirm")) {
+      toast(tags.length ? `Потвърдено: ${tags[0]} (${it.name})` : `${n === 1 ? "Потвърден 1 таг" : `Потвърдени ${number(n)} тага`}: ${it.name}`, { action: "Отмени", run: () => undo(done.undo) });
+    }
+    if (last) await nextToReview();
   } finally { answering = false; }
 }
 
@@ -130,7 +159,7 @@ export async function renderViewerCopies() {
   let list;
   try { list = await api(`/api/copies?id=${it.id}`); }
   catch (e) {
-    if (open() === it) { $("vCopiesText").textContent = `Копията не се заредиха. ${e.message}.`; $("vCopiesList").replaceChildren(); }
+    if (open() === it) { $("vCopiesText").textContent = `Копията не се заредиха. ${sentence(e.message)}`; $("vCopiesList").replaceChildren(); }
     return;
   }
   if (open() !== it) return;  // moved on meanwhile
@@ -168,8 +197,16 @@ async function leaveText() {
   if (answer === "save") return saveText(edit.id);
   return answer === "drop";
 }
+let read = null;  // the text of the opened photo: { id, text, queued }, when it is known
+const docShown = () => $("viewer").classList.contains("doc");
 async function setDocMode(on) {
-  if (on === docMode || (!on && !(await leaveText()))) return;
+  if (!on && !(await leaveText())) return;
+  if (on && read && read.id === open().id && (read.text == null || read.queued)) {  // nothing to put beside the photo
+    const make = $("vText").querySelector("button");
+    $("vText").scrollIntoView({ block: "nearest" });
+    if (make) make.focus({ preventScroll: true });
+    return toast(read.queued ? "Текстът още се разпознава" : "Текстът още не е прочетен");
+  }
   docMode = on; store.set(modeKey(), on ? "1" : "0");
   if (open()) renderViewerText();
 }
@@ -201,30 +238,30 @@ function origin(t) {
 export async function renderViewerText() {
   const it = open(), box = $("vText");
   if (!it) return box.replaceChildren();
-  $("vDoc").setAttribute("aria-pressed", docMode);
   let t;
   try { t = await api(`/api/text/${it.id}`); }
   catch (e) {
-    if (open() === it && !textDirty()) box.replaceChildren(el("h3", {}, "Текст от снимката"), note(`Текстът не се зареди. ${e.message}.`, "err"), btn({ label: "Опитай пак", small: true, onclick: renderViewerText }));
+    if (open() === it && !textDirty()) box.replaceChildren(el("h3", {}, "Текст от снимката"), note(`Текстът не се зареди. ${sentence(e.message)}`, "err"), btn({ label: "Опитай пак", small: true, onclick: renderViewerText }));
     return;
   }
   if (open() !== it) return;  // moved on meanwhile
+  read = { id: it.id, text: t.text, queued: t.queued };
   const doc = docMode && t.text != null && !t.queued;
-  $("viewer").classList.toggle("doc", doc);
+  $("viewer").classList.toggle("doc", doc); $("vDoc").setAttribute("aria-pressed", doc);
   if (doc) return renderEditor(box, it, t);
-  const read = (label) => btn({ label, icon: "scan-text", small: true, title: "Прочети текста на тази снимка",
+  const readIt = (label) => btn({ label, icon: "scan-text", small: true, title: "Прочети текста на тази снимка",
     onclick: async (e) => { e.currentTarget.disabled = true; await requestOcr([it.id]); renderViewerText(); } });
   // a text from a .md file is checked or corrected; reading again would change nothing, so no button
-  const again = ocrInfo.available && !t.file ? read("Прочети отново") : null;
+  const again = ocrInfo.available && !t.file ? readIt("Прочети отново") : null;
   const say = (text) => el("p", { className: "muted small" }, text);
   if (!t.text || t.queued) {
     box.replaceChildren(el("h3", {}, "Текст от снимката"), ...(t.queued ? [say("Текстът се разпознава...")]
       : t.text === "" ? [say("Не е открит текст."), again && el("div", { className: "row" }, again)]
-        : ocrInfo.available ? [say("Текстът още не е прочетен. Прочетеният текст се търси."), el("div", { className: "row" }, read("Разпознай текста"))]
+        : ocrInfo.available ? [say("Текстът още не е прочетен. Прочетеният текст се търси."), el("div", { className: "row" }, readIt("Разпознай текста"))]
           : [say(ocrInfo.message || "Разпознаването на текст не е налично.")]).filter(Boolean));
     return;
   }
-  const words = el("div", { className: "vtext", tabIndex: 0, role: "region", "aria-label": "Текст от снимката" });
+  const words = el("div", { className: "vtext" });
   const found = highlight(words, t.text);
   const copy = async () => { try { await navigator.clipboard.writeText(t.text); toast("Текстът е копиран"); } catch (e) { toast("Копирането не успя"); } };
   const body = el("div", { className: "stack" }, origin(t), words, el("div", { className: "row" },
@@ -244,7 +281,7 @@ function renderEditor(box, it, t) {
   const undo = btn({ label: "Върни", icon: "undo-2", title: "Връща последно запазения текст", onclick: () => { area.value = edit.saved; mark(); area.focus(); } });
   const save = btn({ label: "Запази", kind: "primary", title: "Запазва и маха отметката за проверка (Ctrl+S)",
     onclick: async () => { save.disabled = true; if (await saveText(it.id)) renderViewerText(); else save.disabled = false; } });
-  const mark = () => { const d = area.value !== edit.saved; dirty.textContent = d ? "Незапазени промени" : ""; undo.disabled = !d; };
+  const mark = () => { const d = area.value !== edit.saved; dirty.textContent = d ? "Незапазени промени" : ""; undo.disabled = !d; grow(area); };
   area.oninput = mark; mark();
   area.addEventListener("keydown", (e) => { if ((e.ctrlKey || e.metaKey) && e.code === "KeyS") { e.preventDefault(); save.click(); } });
   // checking by Opus: only on request, because it sends the document out and costs a lot
@@ -259,8 +296,17 @@ function renderEditor(box, it, t) {
       if (area.value !== edit.saved) return toast("Първо запазете текста");
       try { await api(`/api/text-previous/${it.id}`, {}); toast("Текстовете са разменени. Още едно натискане ги връща."); renderViewerText(); } catch (e) { fail(e); }
     } })));
-  if (focused) { area.focus(); area.setSelectionRange(...at); }
+  grow(area);
+  if (focused) { area.focus({ preventScroll: true }); area.setSelectionRange(...at); }
 }
+// the field is as high as its text (field-sizing in gallery.css); this is for browsers that do not know it
+function grow(area) {
+  if (CSS.supports("field-sizing", "content") || !area.isConnected) return;
+  const panel = document.querySelector(".vpanel"), at = panel.scrollTop;
+  area.style.height = "auto"; area.style.height = `${area.scrollHeight + 2}px`;
+  panel.scrollTop = at;
+}
+new ResizeObserver(() => { if (edit.box) grow(edit.box); }).observe(document.querySelector(".vpanel"));
 async function startVerify(it, t, area) {
   if (area.value !== edit.saved) return toast("Първо запазете текста");
   const yes = await ask({ title: "Да се провери ли текстът с Opus?",
@@ -292,7 +338,7 @@ window.addEventListener("beforeunload", (e) => { if (textDirty()) { e.preventDef
 {
   const grip = $("vGrip");
   let dragging = false;
-  const set = (w) => $("viewer").style.setProperty("--textw", `${Math.min(window.innerWidth - 260, Math.max(320, w))}px`);
+  const set = (w) => $("viewer").style.setProperty("--textw", `${Math.min(window.innerWidth - 320, Math.max(320, w))}px`);
   const keep = () => store.set("textWidth", $("viewer").style.getPropertyValue("--textw"));
   grip.addEventListener("pointerdown", (e) => { dragging = true; grip.setPointerCapture(e.pointerId); grip.classList.add("dragging"); });
   grip.addEventListener("pointermove", (e) => { if (dragging) set(window.innerWidth - e.clientX); });
@@ -364,7 +410,7 @@ $("vZoomOut").onclick = () => zoomBy(1 / 1.5);
 $("vZoomLevel").onclick = resetZoom;
 $("vRotL").onclick = () => rotate([open().id], -90);
 $("vRotR").onclick = () => rotate([open().id], 90);
-$("vDoc").onclick = () => setDocMode(!docMode);
+$("vDoc").onclick = () => setDocMode(!docShown());
 $("vClose").onclick = closeViewer;
 $("vLike").onclick = async () => { const it = open(); await closeViewer(); if (!open()) showSimilar(it); };
 $("vKind").addEventListener("click", (e) => { const b = e.target.closest("[data-kind]"); if (b) changeKind([open().id], b.dataset.kind); });
@@ -385,13 +431,14 @@ export function viewerKey(e) {
   const plain = !e.ctrlKey && !e.metaKey && !e.altKey;
   const run = (f) => { e.preventDefault(); f(); };
   if (e.key === "Escape") {
+    e.preventDefault();  // or the same press also closes the question that it opens
     if (field) { e.target.blur(); $("viewer").focus(); } else if (zoom.s > 1) resetZoom(); else closeViewer();
   } else if (!field && plain && e.shiftKey && e.key.startsWith("Arrow") && zoom.s > 1) {
     const [x, y] = { ArrowLeft: [80, 0], ArrowRight: [-80, 0], ArrowUp: [0, 80], ArrowDown: [0, -80] }[e.key]; run(() => pan(x, y));
   } else if (!typing && plain && e.key === "ArrowRight") step(1);
   else if (!typing && plain && e.key === "ArrowLeft") step(-1);
   else if (field || !plain) return;
-  else if (e.code === "KeyD") run(() => setDocMode(!docMode));
+  else if (e.code === "KeyD") run(() => setDocMode(!docShown()));
   else if (e.code === "KeyK") run(() => changeKind([open().id], NEXT_KIND[open().kind]));
   else if (e.code === "KeyR") run(() => rotate([open().id], e.shiftKey ? -90 : 90));
   else if (e.code === "KeyC") run(() => answer("all"));

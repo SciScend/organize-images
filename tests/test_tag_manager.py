@@ -212,8 +212,22 @@ class ScreenTest(Manager):
         a, b, c = self.ids
         self.opus("a.jpg", "b.jpg", tags="дело")
         db.add_tags(self.c, [b, c], ["вила"])
-        self.assertEqual(self.ok("/api/tags/affected", {"tags": ["дело", "вила"]}), {"photos": 3, "manual": 2})
-        self.assertEqual(self.ok("/api/tags/affected", {"tags": ["дело"]}), {"photos": 2, "manual": 0})
+        self.assertEqual(self.ok("/api/tags/affected", {"tags": ["дело", "вила"]}), {"photos": 3, "manual": 2, "away": 0})
+        self.assertEqual(self.ok("/api/tags/affected", {"tags": ["дело"]}), {"photos": 2, "manual": 0, "away": 0})
+
+    def test_photos_outside_the_open_folders_are_counted_apart(self):
+        """The action reaches them too, so the page says how many they are."""
+        make_img(self.pics / "Друга" / "d.jpg", "blue")
+        self.ok("/api/scan", {})
+        ids = [r[0] for r in self.c.execute("SELECT id FROM images ORDER BY id")]
+        db.add_tags(self.c, ids, ["вила"])
+        self.assertEqual((self.tags()["вила"]["count"], self.tags()["вила"]["away"]), (4, 0))
+        self.session.folders = [str(self.pics / "Друга")]
+        self.assertEqual((self.tags()["вила"]["count"], self.tags()["вила"]["away"]), (4, 3))
+        self.assertEqual(self.ok("/api/tags/affected", {"tags": ["вила", "няма"]}), {"photos": 4, "manual": 4, "away": 3})
+        with self.c:
+            self.c.execute("UPDATE images SET missing = 1 WHERE id = ?", (ids[0],))
+        self.assertEqual({k: self.tags()["вила"][k] for k in ("count", "gone", "away")}, {"count": 4, "gone": 1, "away": 2})
 
     def test_mistakes_are_refused(self):
         db.add_tags(self.c, self.ids, ["вила"])

@@ -1,5 +1,5 @@
 // The start screen: choosing the folders to open, and waiting for them to open.
-import { $, api, btn, confirmAsk, el, emptyState, fail, folderNames, icon, nameOf, number, photos, placeOf, plural } from "/static/ui.js";
+import { $, api, btn, confirmAsk, el, emptyState, fail, folderNames, icon, nameOf, number, photos, placeOf, plural, sentence, shortPlace } from "/static/ui.js";
 import { chooseFolder } from "/static/folders.js";
 import { quit } from "/static/program.js";
 
@@ -22,7 +22,7 @@ const toGallery = () => location.replace("/");
 async function choices() {
   let data;
   try { data = await api("/api/start"); }
-  catch (e) { return problem("Папките не се заредиха", `${e.message}.`, [btn({ label: "Опитай пак", icon: "refresh-cw", kind: "primary", onclick: choices })]); }
+  catch (e) { return problem("Папките не се заредиха", sentence(e.message), [btn({ label: "Опитай пак", icon: "refresh-cw", kind: "primary", onclick: choices })]); }
   const { last } = data, back = data.open.length ? toGallery : null;
   const known = new Set(data.folders.map((f) => f.path));
   const folders = [...data.folders, ...added.filter((p) => !known.has(p)).map((path) => ({ path, count: null, exists: true }))];
@@ -41,14 +41,15 @@ async function choices() {
   const big = el("button", { type: "button", className: "main", onclick: () => open(chosen().map((f) => f.path)) });
   const count = el("span", { className: "muted small", role: "status" });
   const paint = () => {
-    const now = chosen(), there = now.filter((f) => f.exists), one = now.length === 1;
+    const now = chosen(), there = now.filter((f) => f.exists), one = there.length === 1;
     big.disabled = !there.length;
     big.title = big.disabled || lost ? "" : "Отвори (Enter)";
     big.replaceChildren(icon("folder-open"), el("span", { className: "grow" },
-      el("span", { className: "name" }, !there.length ? "Отметнете папка" : one ? nameOf(now[0].path) : `Отвори ${plural(now.length, "папка", "папки")}`),
-      there.length ? el("span", { className: "where" }, one ? placeOf(now[0].path) : folderNames(now.map((f) => f.path)).join(", ")) : null,
+      el("span", { className: "name" }, !there.length ? "Отметнете папка" : one ? nameOf(there[0].path) : `Отвори ${plural(there.length, "папка", "папки")}`),
+      there.length ? el("span", { className: "where" }, one ? placeOf(there[0].path) : folderNames(there.map((f) => f.path)).join(", ")) : null,
       there.length ? el("span", { className: "where" }, howMany(there)) : null), icon("arrow-right"));
-    count.textContent = folders.length > 1 ? `${number(now.length)} от ${number(folders.length)} отметнати` : "";
+    const have = folders.filter((f) => f.exists).length, lack = folders.length - have;
+    count.textContent = folders.length > 1 ? `${number(there.length)} от ${number(have)} отметнати${lack ? `, ${plural(lack, "липсва", "липсват")}` : ""}` : "";
   };
   paint();
   const tick = (f, on) => { if (on) ticked.add(f.path); else ticked.delete(f.path); paint(); };
@@ -74,7 +75,7 @@ function howMany(there) {
   return [outer.length ? photos(outer.reduce((n, f) => n + f.count, 0)) : "", fresh ? plural(fresh, "нова папка", "нови папки") : ""].filter(Boolean).join(" и ");
 }
 function row(f, name, tick) {
-  const inside = [icon("folder"), el("span", { className: "grow" }, el("span", { className: "name" }, name), el("span", { className: "where" }, placeOf(f.path))),
+  const inside = [icon("folder"), el("span", { className: "grow" }, el("span", { className: "name" }, name), el("span", { className: "where" }, shortPlace(f.path))),
     !f.exists ? el("span", { className: "gone" }, "липсва") : el("span", { className: "n" }, f.count == null ? "нова" : photos(f.count))];
   const box = el("input", { type: "checkbox", checked: ticked.has(f.path), "aria-label": `Избери ${f.path}`, onchange: () => tick(f, box.checked) });
   return el("li", { title: f.path }, el("label", { className: "tick" }, box),
@@ -104,7 +105,7 @@ function add(path) {
 
 // ---------------------------------------------------------------- opening
 async function open(paths) {
-  try { await api("/api/open", { paths }); } catch (e) { return problem("Папката не се отвори", `${e.message}.`, [toChoices("primary")]); }
+  try { await api("/api/open", { paths }); } catch (e) { return problem("Папката не се отвори", sentence(e.message), [toChoices("primary")]); }
   waiting = true; follow();
 }
 async function cancel() {
@@ -115,7 +116,7 @@ async function cancel() {
 }
 const toChoices = (kind = "") => btn({ label: "Избери друга папка", icon: "folder", kind, onclick: cancel });
 function problem(title, text, actions) {
-  show([el("div", { className: "problem", role: "alert" }, emptyState({ icon: "triangle-alert", title, text, actions }))], actions[0], cancel);
+  show([el("div", { className: "problem", role: "alert" }, emptyState({ icon: "triangle-alert", title, text, actions }))], actions.find((b) => b.classList.contains("primary")), cancel);
 }
 let bar, line;
 function working(s) {

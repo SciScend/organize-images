@@ -17,7 +17,7 @@ export function chooseFolder({ title = "Изберете папка", action = "
     try { data = await api("/api/folders?" + new URLSearchParams({ path: p })); }
     catch (e) { if (mine === asked) { say(e.message, true); if (!here) ok.disabled = false; } return false; }
     if (mine !== asked) return false;
-    here = data; path.value = data.path; ok.disabled = false;
+    here = data; path.value = data.path; path.scrollLeft = path.scrollWidth; ok.disabled = false;
     const item = (name, text, to) => el("button", { type: "button", onclick: () => open(to, true) }, icon(name), text);
     list.replaceChildren(...[data.parent && item("corner-left-up", "Нагоре", data.parent),
       ...data.folders.map((f) => item("folder", f.name, f.path))].filter(Boolean));
@@ -41,7 +41,7 @@ export function chooseFolder({ title = "Изберете папка", action = "
   path.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); open(path.value.trim(), false); } });
   const d = dialog({ title, className: "picker", width: "560px",
     body: [el("div", { className: "path row" }, el("div", { className: "grow" }, path),
-      btn({ label: "Отвори", title: "Покажи папката от полето (Enter)", onclick: () => open(path.value.trim(), false) })), list, line],
+      btn({ label: "Отвори", title: "Покажи папката от полето (Enter)", onclick: () => open(path.value.trim(), false) })), el("div", { className: "frame" }, list), line],
     footer: [btn({ label: "Отказ", kind: "quiet", onclick: () => d.close() }), ok] });
   open(start, true);
 }

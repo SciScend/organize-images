@@ -206,12 +206,23 @@ class ServerTest(unittest.TestCase):
             self.assertEqual(urls, set(), f.name)
 
     def test_every_used_icon_exists(self):
-        have = set(re.findall(r'<symbol id="([\w-]+)"', (STATIC / "icons.svg").read_text("utf-8")))
+        have = set(re.findall(r'<symbol id="i-([\w-]+)"', (STATIC / "icons.svg").read_text("utf-8")))
         for f in STATIC.iterdir():
             if f.suffix in (".html", ".js"):
                 text = f.read_text("utf-8")
-                used = set(re.findall(r'icons\.svg#([\w-]+)|\bicon(?:\(|: )"([\w-]+)"', text))
+                used = set(re.findall(r'href="#i-([\w-]+)"|\bicon(?:\(|: )"([\w-]+)"', text))
                 self.assertEqual({a or b for a, b in used} - have, set(), f.name)
+
+    def test_the_icons_are_in_the_page(self):
+        """So that they are seen also when the program has stopped."""
+        icons = (STATIC / "icons.svg").read_text("utf-8")
+        for path in ("/", "/start"):
+            html = self.call(path)[1].decode()
+            self.assertIn(icons, html, path)
+            self.assertNotIn("<!-- icons.svg -->", html)
+        for f in STATIC.iterdir():
+            if f.suffix in (".html", ".js"):
+                self.assertNotIn("icons.svg#", f.read_text("utf-8"), f.name)
 
     def test_colors_live_only_in_the_variables(self):
         """docs/ui-design.md: a new color goes into both :root blocks of ui.css, nowhere else."""
@@ -227,7 +238,6 @@ class ServerTest(unittest.TestCase):
                 names = [set(re.findall(r"(--[\w-]+): *#", b)) for b in blocks[:2]]
                 for b in blocks[:2]:
                     text = text.replace(b, "")
-            text = re.sub(r"icons\.svg#[\w-]+", "", text)
             self.assertEqual(color.findall(text), [], f.name)
         self.assertEqual(names[0], names[1])
         self.assertIn("--accent", names[0])

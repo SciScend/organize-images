@@ -1,5 +1,5 @@
 // The state of the automatic tagging in the background, asked from time to time.
-import { $, api, plural, store } from "/static/ui.js";
+import { $, api, number, plural, store } from "/static/ui.js";
 import { foundDuplicates, loadTags, otherFolders, refreshLoaded, state } from "/static/gallery.js";
 import { renderViewerText, textDirty } from "/static/viewer.js";
 import { settingsStatus } from "/static/settings.js";
@@ -18,8 +18,8 @@ export function pollSoon(ms) { clearTimeout(timer); timer = setTimeout(poll, ms)
 const mb = (bytes) => Math.round(Math.min(bytes, 1.5e9) / 1e6);
 const LABEL = {
   loading: (s) => (s.total ? `Модел: ${mb(s.done)} от около ${mb(s.total)} MB` : "Зареждане на модела..."),
-  embedding: (s) => (s.total ? `Разпознаване: ${s.done} от ${s.total}` : "Разпознаване..."),
-  ocr: (s) => (s.total ? `Четене на текст: ${s.done} от ${s.total}` : "Четене на текст..."),
+  embedding: (s) => (s.total ? `Разпознаване: ${number(s.done)} от ${number(s.total)}` : "Разпознаване..."),
+  ocr: (s) => (s.total ? `Четене на текст: ${number(s.done)} от ${number(s.total)}` : "Четене на текст..."),
   tagging: () => "Поставяне на тагове...",
   error: () => "Грешка в тагването",
   off: () => "Тагването е изключено",
@@ -27,6 +27,7 @@ const LABEL = {
 };
 export async function poll() {
   clearTimeout(timer);
+  if (!$("app")) return;  // the program was closed from here
   let next = 10000;
   try {
     const { status: st, ocr, folders, duplicates, kind_dropped: dropped } = await api("/api/auto");
@@ -37,7 +38,7 @@ export async function poll() {
     $("kindNotice").hidden = !dropped || store.get("kindNotice") === "1";
     const tagging = ["loading", "embedding", "ocr", "tagging"].includes(st.state), bad = st.state === "error";
     const busy = tagging || copies.working, now = tagging || !copies.working ? st : copies;
-    $("autoText").textContent = now === copies ? `Търсене на дубликати: ${copies.done} от ${copies.total}` : (LABEL[st.state] || (() => "Таговете са обновени"))(st);
+    $("autoText").textContent = now === copies ? `Търсене на дубликати: ${number(copies.done)} от ${number(copies.total)}` : (LABEL[st.state] || (() => "Таговете са обновени"))(st);
     $("autoStatus").title = st.message || "Настройки на автоматичното тагване";
     const known = now.state !== "tagging" && now.total > 0;
     $("autoBar").hidden = !busy; $("autoBar").classList.toggle("wait", !known);
