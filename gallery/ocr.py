@@ -118,14 +118,14 @@ def _scope_sql(settings: dict) -> tuple[str, list]:
         return "0", []
     if settings["ocr_scope"] == "all":
         return "1", []
-    # photos with one of the document tags, and the few tagged by hand: they are
+    # documents, photos with one of the document tags, and the few tagged by hand: they are
     # the examples that learning from text needs
     tags = db.split_tags(settings["ocr_tags"])
     by_tag = f"t.name IN ({','.join('?' * len(tags))})" if tags else "0"
     manual = "it.source = 'manual'" if settings["text_learn_enabled"] == "1" else "0"
     return (
-        f"i.id IN (SELECT it.image_id FROM image_tags it JOIN tags t ON t.id = it.tag_id "
-        f"WHERE {by_tag} OR {manual})",
+        f"(i.kind = 'document' OR i.id IN (SELECT it.image_id FROM image_tags it JOIN tags t ON t.id = it.tag_id "
+        f"WHERE {by_tag} OR {manual}))",
         tags,
     )
 
@@ -441,9 +441,11 @@ def learned_text_tags(conn: sqlite3.Connection, settings: dict | None = None) ->
     settings = settings or db.get_settings(conn)
     min_n = int(settings["learn_min_examples"])
     threshold = float(settings["text_learn_confidence"])
+    # ordinary photos have their own way of learning, see autotag.retag
+    documents = "AND NOT (i.kind = 'photo' AND i.kind_by != '') " if settings["by_kind_enabled"] == "1" else ""
     rows = conn.execute(
         "SELECT o.image_id, o.norm FROM ocr o JOIN images i ON i.id = o.image_id "
-        "WHERE i.missing = 0 AND o.norm != '' ORDER BY o.image_id"
+        f"WHERE i.missing = 0 AND o.norm != '' {documents}ORDER BY o.image_id"
     ).fetchall()
     if len(rows) < min_n + 1:
         return {}

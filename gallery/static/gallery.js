@@ -1,23 +1,25 @@
 // The gallery screen: list of photos, views, tags and folders at the side, selected photos.
-import { $, api, btn, busy, dialog, el, emptyState, fail, icon, keepFocus, number, percent, photos, plural, sourceText, splitTags, tag, toast } from "/static/ui.js";
-import { openViewer, renderViewer, renderViewerTags, textDirty } from "/static/viewer.js";
+import { $, api, btn, busy, dialog, el, emptyState, fail, icon, keepFocus, number, percent, photos, plural, sourceText, splitTags, store, tag, toast } from "/static/ui.js";
+import { openViewer, renderViewer, renderViewerKind, renderViewerTags, textDirty } from "/static/viewer.js";
 import { pollSoon } from "/static/status.js";
 
 const PAGE = 200, BIG_PAGE = 1000;
 const TAGS_ON_CARD = 5;
 export const state = {
   items: [], byId: new Map(), total: 0, loading: false, done: false, failed: false, reqId: 0, listId: 0,
-  view: "", selected: new Map(), lastClicked: null, viewIndex: -1, tags: [], folder: null, counts: {},
+  view: "", kind: store.get("kind") || "", selected: new Map(), lastClicked: null, viewIndex: -1, tags: [], folder: null, counts: {},
   touched: new Set(),  // photos changed since the list was loaded; they may not be in it any more
 };
 const cards = new Map();     // photo id -> its element, only for the photos near the visible part
 const expanded = new Set();  // photos that show all their tags
 const VIEWS = { "": "Всички снимки", untagged: "Без тагове", review: "За преглед", check_text: "Текст за проверка" };
+const KIND = { photo: "Снимки", document: "Документи" };
 
 // ---------------------------------------------------------------- list
 function query() {
   const p = new URLSearchParams({ q: $("q").value, sort: $("sort").value });
   if (state.view) p.set(state.view, "1");
+  if (state.kind) p.set("kind", state.kind);
   return p;
 }
 export async function reload() {
@@ -76,21 +78,31 @@ new IntersectionObserver((es) => { if (es[0].isIntersecting && state.items.lengt
 
 function showEmpty(what) { $("empty").replaceChildren(...emptyState(what)); $("empty").hidden = false; }
 export function renderCount() {
-  $("viewTitle").textContent = VIEWS[state.view];
+  $("viewTitle").textContent = title();
   $("count").textContent = photos(state.total);
   $("selAll").disabled = !state.total;
   $("startReview").hidden = state.view !== "review" || !state.total;
   if (state.total) { $("empty").hidden = true; return; }
   const q = $("q").value.trim();
   const clear = btn({ label: "Изчисти търсенето", icon: "x", onclick: () => search("") });
-  const all = btn({ label: "Покажи всички снимки", icon: "images", onclick: () => setView("") });
+  const all = state.view ? btn({ label: "Покажи всички снимки", icon: "images", onclick: () => setView("") })
+    : btn({ label: "Покажи и снимките, и документите", icon: "images", onclick: () => setKind("") });
+  const inside = [state.view && VIEWS[state.view], state.kind && KIND[state.kind]].filter(Boolean).map((x) => `"${x}"`).join(" и ");
   if (q) showEmpty({ icon: "search", title: `Няма снимки за ${q}`,
-    text: state.view ? `Търси се само в "${VIEWS[state.view]}".` : "Опитайте с по-кратка дума или с друг таг.", actions: state.view ? [clear, all] : [clear] });
+    text: inside ? `Търси се само в ${inside}.` : "Опитайте с по-кратка дума или с друг таг.", actions: inside ? [clear, all] : [clear] });
   else if (state.view === "untagged") showEmpty({ icon: "tag", title: "Всички снимки имат тагове", actions: [all] });
   else if (state.view === "review") showEmpty({ icon: "list-checks", title: "Няма предложения за преглед", text: "Новите предложения ще се появят тук.", actions: [all] });
   else if (state.view === "check_text") showEmpty({ icon: "file-text", title: "Няма текст за проверка", text: "Тук идват текстовете, които са отбелязани за проверка.", actions: [all] });
+  else if (state.kind) showEmpty({ icon: state.kind === "photo" ? "image" : "file-text", title: state.kind === "photo" ? "Тук няма обикновени снимки" : "Тук няма документи",
+    text: "Видът се познава автоматично, а от отворената снимка се сменя ръчно.", actions: [all] });
   else showEmpty({ icon: "images", title: "В папката няма снимки", text: "Сложете снимки в нея и пресканирайте, или отворете друга папка.",
     actions: [btn({ label: "Пресканирай", icon: "refresh-cw", onclick: () => $("rescan").click() }), btn({ label: "Смени папката", icon: "folder-open", onclick: changeFolder })] });
+}
+const title = () => (!state.view && state.kind ? KIND[state.kind] : VIEWS[state.view]);
+export function setKind(kind) {
+  state.kind = kind; store.set("kind", kind);
+  loadTags().catch(() => {});
+  return reload();
 }
 export function setView(view) {
   state.view = view;
@@ -100,7 +112,8 @@ export function setView(view) {
 export function search(q) { $("q").value = q; return reload(); }
 function renderViews() {
   document.querySelectorAll("#views [data-view]").forEach((b) => b.setAttribute("aria-current", b.dataset.view === state.view));
-  $("viewTitle").textContent = VIEWS[state.view];
+  $("viewTitle").textContent = title();
+  document.querySelector("#views [data-view=check_text]").hidden = state.kind === "photo" && state.view !== "check_text" && !state.counts.check_text;
   document.querySelectorAll("#views [data-count]").forEach((s) => { const n = state.counts[s.dataset.count]; s.textContent = n == null ? "" : number(n); });
 }
 
@@ -334,6 +347,25 @@ export async function changeTags(action, ids, tags) {
     return true;
   } catch (e) { fail(e); }
 }
+// "photo", "document", or "auto" for the program to decide again
+export async function changeKind(ids, kind) {
+  if (!ids.length) return;
+  try {
+    const data = await api("/api/kind", { ids, kind });
+    applyKinds(data.kinds);
+    const what = { photo: "Вид снимка", document: "Вид документ", auto: "Видът ще се познае автоматично" }[kind];
+    toast(ids.length > 1 ? `${what} (${photos(ids.length)})` : what, { action: "Отмени", run: () => undo(data.undo) });
+  } catch (e) { fail(e); }
+}
+function applyKinds(kinds) {
+  for (const [id, k] of Object.entries(kinds)) {
+    state.touched.add(+id);
+    for (const it of new Set([state.byId.get(+id), state.selected.get(+id)])) if (it) Object.assign(it, k);
+  }
+  if (state.viewIndex >= 0) renderViewerKind();
+  loadTags().catch(() => {});
+  pollSoon(4500);
+}
 function applyTags(tags) {
   for (const [id, t] of Object.entries(tags)) {
     state.touched.add(+id);
@@ -348,7 +380,7 @@ function applyTags(tags) {
 export async function undo(id) {
   try {
     const r = await api("/api/undo", id == null ? {} : { id });
-    if (r.global) { await loadTags(); await refreshLoaded(); } else applyTags(r.tags);
+    if (r.global) { await loadTags(); await refreshLoaded(); } else if (Object.keys(r.kinds).length) applyKinds(r.kinds); else applyTags(r.tags);
     window.dispatchEvent(new Event("tags-changed"));
     toast(`Отменено: ${r.label}`);
   } catch (e) { fail(e); }
@@ -386,9 +418,9 @@ export async function refreshLoaded() {
     total = data.total;
     for (const f of data.items) {
       const it = state.byId.get(f.id);
-      const same = it && ["tags", "auto", "info", "confirmed"].every((k) => JSON.stringify(it[k]) === JSON.stringify(f[k]));
+      const same = it && ["tags", "auto", "info", "confirmed", "kind", "kind_by"].every((k) => JSON.stringify(it[k]) === JSON.stringify(f[k]));
       if (!it || same) continue;
-      Object.assign(it, { tags: f.tags, auto: f.auto, info: f.info, confirmed: f.confirmed }); refreshCard(it);
+      Object.assign(it, { tags: f.tags, auto: f.auto, info: f.info, confirmed: f.confirmed, kind: f.kind, kind_by: f.kind_by }); refreshCard(it);
     }
   }
   if (total !== state.total) { state.total = total; renderCount(); }
@@ -401,8 +433,12 @@ const terms = () => ($("q").value.toLowerCase().match(/-?"[^"]+"|[^\s,]+/g) || [
 export const searchWords = () => terms().filter((t) => !t.startsWith("-")).map((t) => t.replace(/"/g, "")).filter((t) => t.length > 1);
 export const needle = (name) => (/[\s,]/.test(name) ? `"${name}"` : name);
 export async function loadTags() {
-  const [tags, counts] = await Promise.all([api("/api/tags"), api("/api/counts")]);
+  const only = state.kind ? `?kind=${state.kind}` : "", asked = state.kind;
+  const [tags, counts, kinds] = await Promise.all([api("/api/tags" + only), api("/api/counts" + only), api("/api/kinds")]);
+  if (asked !== state.kind) return;  // another choice came meanwhile
   state.tags = tags; state.counts = counts;
+  document.querySelectorAll("#kinds [data-n]").forEach((s) => { s.textContent = number(kinds[s.dataset.n]); });
+  document.querySelectorAll("#kinds button").forEach((b) => b.setAttribute("aria-pressed", b.dataset.kind === state.kind));
   $("tagList").replaceChildren(...tags.map((t) => el("option", { value: t.name })));
   renderTagList(); renderViews();
 }
@@ -480,6 +516,8 @@ $("qClear").onclick = () => { search(""); $("q").focus(); };
 $("sort").onchange = reload;
 $("tagFilter").oninput = renderTagList;
 $("views").addEventListener("click", (e) => { const b = e.target.closest("[data-view]"); if (b) setView(b.dataset.view); });
+$("kinds").addEventListener("click", (e) => { const b = e.target.closest("[data-kind]"); if (b) setKind(b.dataset.kind); });
+$("bulkKind").onchange = (e) => { const kind = e.target.value; e.target.value = ""; if (kind) changeKind(selectedIds(), kind); };
 $("changeFolder").onclick = changeFolder;
 $("rescan").onclick = () => busy($("rescan"), "", async () => {
   const r = await api("/api/scan", {}); toast(statsText(r.stats), { ms: 4000 }); await refreshAll();

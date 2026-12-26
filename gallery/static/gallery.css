@@ -45,6 +45,8 @@
 #skipped { color: var(--muted); }
 .topbar { display: flex; align-items: center; gap: var(--s2); padding: var(--s3) var(--s5) 0; flex: none; }
 .search { flex: 1; max-width: 680px; }
+#kinds { margin-left: auto; }
+#kindNotice .btn { flex: none; }
 .search .field { height: 40px; padding-right: 76px; }
 .search .btn { position: absolute; right: 6px; }
 .search #qClear { right: 36px; }
@@ -107,6 +109,7 @@ main { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: var(--s2) var(-
 .bulk .tags { margin-top: var(--s2); max-height: 92px; overflow-y: auto; }
 .bulk .tags:empty { display: none; }
 #selCount { white-space: nowrap; }
+#bulkKind { width: auto; }
 
 /* ---------------------------------------------------------------- opened photo */
 .viewer { position: fixed; inset: 0; z-index: 10; background: var(--stage); display: grid; outline: 0;
@@ -132,6 +135,7 @@ main { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: var(--s2) var(-
 .grip:hover, .grip.dragging { background: var(--accent-soft); }
 .vpanel { grid-column: 3; min-height: 0; overflow-y: auto; background: var(--panel); border-left: 1px solid var(--line); padding: var(--s4); display: flex; flex-direction: column; gap: var(--s5); }
 .vpanel section { display: flex; flex-direction: column; gap: var(--s2); }
+#setStatus:not(:empty) { margin-bottom: var(--s3); }
 .vpanel h3 { font-size: var(--t-m); }
 .vpanel .tag { min-height: 28px; font-size: var(--t-m); }
 .vpanel dl { display: grid; grid-template-columns: auto 1fr; gap: 3px var(--s3); font-size: var(--t-s); }
@@ -154,6 +158,7 @@ main { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: var(--s2) var(-
 .viewer.doc .suggestions li { padding: 0 2px 0 8px; }
 .viewer.doc .suggestions .why { display: none; }
 .viewer.doc .vtextsec { flex: 1 0 auto; order: 1; }
+.viewer.doc .vkind { order: 2; }
 .viewer.doc .vfile { order: 2; }
 .vedit { flex: 1 1 auto; min-height: max(300px, calc(100dvh - 400px)); font: .9rem/1.6 var(--mono) !important; }
 
@@ -212,7 +217,9 @@ main { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: var(--s2) var(-
   #sideClose, #sideOpen { display: inline-flex; }
   #sideOpen.busy { box-shadow: inset 0 -3px 0 var(--accent); }
   #sideOpen.err { box-shadow: inset 0 -3px 0 var(--danger); }
-  .topbar { padding: var(--s2) var(--s3) 0; }
+  .topbar { padding: var(--s2) var(--s3) 0; flex-wrap: wrap; }
+  #kindNotice { flex-wrap: wrap; }
+  #kindNotice .grow { flex: 1 0 calc(100% - 40px); }
   .viewhead { padding: var(--s2) var(--s3); }
   main { padding: var(--s2) var(--s3) var(--s5); }
   .bulk { padding: var(--s2) var(--s3); }
@@ -223,6 +230,8 @@ main { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: var(--s2) var(-
   .vedit { min-height: 220px; }
 }
 @media (max-width: 640px) {
+  #kinds { flex: 1 0 100%; }
+  #kinds button { flex: 1 1 auto; padding: 0 6px; }
   .viewhead h1 { font-size: var(--t-l); }
   .viewhead { gap: var(--s1); }
   .titles { flex-direction: column; gap: 0; }

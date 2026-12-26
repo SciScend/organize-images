@@ -4,7 +4,7 @@ import { needle, setView } from "/static/gallery.js";
 import { autoInfo, ocrInfo, poll, setInfo } from "/static/status.js";
 
 const KEYS = ["auto_enabled", "learn_enabled", "folder_enabled", "vocab_threshold", "learn_similarity", "max_auto_tags",
-  "ocr_enabled", "ocr_scope", "ocr_tags", "text_learn_enabled", "text_learn_confidence", "texts_dir", "opus_enabled"];
+  "ocr_enabled", "ocr_scope", "ocr_tags", "text_learn_enabled", "text_learn_confidence", "texts_dir", "opus_enabled", "by_kind_enabled"];
 const box = $("settings"), field = (k) => $("s_" + k);
 let tab = "general", saved = "";
 

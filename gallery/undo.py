@@ -88,7 +88,7 @@ class Undo:
                 self._put_back(conn, step)
             self._stack.pop()
         ids = step["ids"] if step["ids"] is not None else sorted({r[0] for r in step["links"] + step["rejected"]})
-        return {"label": step["label"], "ids": ids, "global": step["ids"] is None}
+        return {"label": step["label"], "ids": ids, "global": step["ids"] is None, "kinds": bool(step["kinds"])}
 
     @staticmethod
     def _put_back(conn: sqlite3.Connection, step: dict) -> None:

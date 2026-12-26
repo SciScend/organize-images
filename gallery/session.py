@@ -8,7 +8,7 @@ import time
 import traceback
 from pathlib import Path
 
-from . import backup, db, verify
+from . import backup, db, kinds, verify
 from .undo import Undo
 
 
@@ -108,6 +108,8 @@ class Session:
                     self.scan_lock.release()
             if give_up.is_set():  # it came while the last photo was read
                 raise db.ScanStopped
+            if self.tagger is None or not self.tagger.ok:
+                kinds.classify(conn)  # nobody else will; the text that was read is enough for some
             db.set_last_folder(conn, path)
             self.folder = path
             if self.tagger is not None:

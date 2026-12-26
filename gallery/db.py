@@ -37,7 +37,7 @@ CREATE TABLE IF NOT EXISTS images (
     missing INTEGER NOT NULL DEFAULT 0,
     rotation INTEGER NOT NULL DEFAULT 0,  -- degrees clockwise, set by the user; the file is not changed
     kind    TEXT NOT NULL DEFAULT 'photo',   -- 'photo' or 'document', see kinds.py
-    kind_by TEXT NOT NULL DEFAULT 'auto'     -- 'manual': set by the user, never changed automatically
+    kind_by TEXT NOT NULL DEFAULT ''         -- 'manual': set by the user, never changed automatically
 );
 CREATE INDEX IF NOT EXISTS idx_images_size ON images(size);  -- a scan looks for moved files by size
 CREATE TABLE IF NOT EXISTS tags (
@@ -171,7 +171,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE images ADD COLUMN rotation INTEGER NOT NULL DEFAULT 0")
     if "kind" not in cols:
         conn.execute("ALTER TABLE images ADD COLUMN kind TEXT NOT NULL DEFAULT 'photo'")
-        conn.execute("ALTER TABLE images ADD COLUMN kind_by TEXT NOT NULL DEFAULT 'auto'")
+        conn.execute("ALTER TABLE images ADD COLUMN kind_by TEXT NOT NULL DEFAULT ''")
     if "file_mtime" not in {r[1] for r in conn.execute("PRAGMA table_info(ocr)")}:
         conn.execute("ALTER TABLE ocr ADD COLUMN file_mtime REAL")
         conn.execute("ALTER TABLE ocr ADD COLUMN review INTEGER NOT NULL DEFAULT 0")
@@ -201,6 +201,7 @@ DEFAULT_SETTINGS = {
     "learn_min_examples": "3",
     "learn_similarity": "0.85",  # cosine similarity to the nearest photo you tagged
     "folder_enabled": "1",
+    "by_kind_enabled": "1",      # documents learn from text only, photos from their looks only
     "ocr_enabled": "0",          # reading text is slower, so the user switches it on
     "ocr_scope": "tags",         # 'tags': only photos with one of ocr_tags; 'all'
     "ocr_tags": "документ, фактура, скрийншот",
@@ -417,8 +418,8 @@ def all_tags(conn: sqlite3.Connection) -> list[dict]:
         "FROM tags t JOIN image_tags it ON it.tag_id = t.id GROUP BY t.id ORDER BY t.name")]
 
 
-def tag_counts(conn: sqlite3.Connection, folder: str = "") -> list[dict]:
-    here, params = in_folder(folder)
+def tag_counts(conn: sqlite3.Connection, folder: str = "", kind: str = "") -> list[dict]:
+    here, params = _shown(folder, kind)
     rows = conn.execute(
         "SELECT t.name, COUNT(*) AS n, SUM(it.source != 'manual') AS auto FROM tags t "
         "JOIN image_tags it ON it.tag_id = t.id "
@@ -498,11 +499,12 @@ def search(
     offset: int = 0,
     limit: int = 200,
     folder: str = "",
+    kind: str = "",
 ) -> dict:
     include, exclude = parse_query(q)
     all_tags = conn.execute("SELECT id, name FROM tags").fetchall()
 
-    here, params = in_folder(folder)
+    here, params = _shown(folder, kind)
     where = ["i.missing = 0", here]
 
     def term_clause(term: str) -> str:
@@ -539,7 +541,7 @@ def search(
     sql_where = " AND ".join(where)
     total = conn.execute(f"SELECT COUNT(*) FROM images i WHERE {sql_where}", params).fetchone()[0]
     rows = conn.execute(
-        f"SELECT i.id, i.path, i.name, i.width, i.height, i.taken, i.rotation, i.mtime FROM images i "
+        f"SELECT i.id, i.path, i.name, i.width, i.height, i.taken, i.rotation, i.mtime, i.kind, i.kind_by FROM images i "
         f"WHERE {sql_where} ORDER BY {order} LIMIT ? OFFSET ?",
         [*params, int(limit), int(offset)],
     ).fetchall()
@@ -557,6 +559,8 @@ def search(
             "info": tag_map[r["id"]]["info"],
             "confirmed": tag_map[r["id"]]["confirmed"],
             "rotation": r["rotation"],
+            "kind": r["kind"],
+            "kind_by": r["kind_by"],
             "v": int(r["mtime"]),
         }
         for r in rows
@@ -564,9 +568,9 @@ def search(
     return {"total": total, "items": items, "include": include, "exclude": exclude}
 
 
-def view_counts(conn: sqlite3.Connection, folder: str = "") -> dict[str, int]:
+def view_counts(conn: sqlite3.Connection, folder: str = "", kind: str = "") -> dict[str, int]:
     """How many photos each view of the gallery holds, without a search."""
-    here, params = in_folder(folder)
+    here, params = _shown(folder, kind)
     return dict(conn.execute(
         "SELECT COUNT(*) AS 'all', "
         "COALESCE(SUM(i.id NOT IN (SELECT image_id FROM image_tags)), 0) AS untagged, "
@@ -619,6 +623,12 @@ def in_folder(folder: str) -> tuple[str, list[str]]:
         return "1", []
     root = folder.rstrip(os.sep)
     return "(i.path >= ? AND i.path < ?)", [root + os.sep, root + chr(ord(os.sep) + 1)]
+
+
+def _shown(folder: str, kind: str) -> tuple[str, list[str]]:
+    """The photos of a folder, and of one kind when it is given."""
+    here, params = in_folder(folder)
+    return (f"{here} AND i.kind = ?", [*params, kind]) if kind else (here, params)
 
 
 def is_under(path: str, root: str) -> bool:

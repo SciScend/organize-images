@@ -348,7 +348,7 @@ class TaggerTest(Folders):
 
         with (mock.patch("gallery.ai.get_model", return_value=mock.Mock()), mock.patch("gallery.ai.available", return_value=(True, "")),
               mock.patch.object(autotag, "embed_pending", slow), mock.patch.object(autotag, "retag", return_value={"auto": 0, "text": 0}),
-              mock.patch.object(autotag, "pending", return_value=[])):
+              mock.patch.object(autotag, "pending", return_value=[]), mock.patch("gallery.kinds.classify")):
             tagger = autotag.AutoTagger(self.db, self.base)
             self.assertFalse(tagger.busy)
             tagger.start()
@@ -522,7 +522,8 @@ class ProgramTest(Folders):
 
     def test_tag_only_never_asks(self):
         with (mock.patch("gallery.ai.get_model", return_value=mock.Mock()) as model, mock.patch("gallery.autotag.embed_pending", return_value=0),
-              mock.patch("gallery.autotag.retag", return_value={"auto": 0, "folder": 0, "text": 0}), mock.patch.object(program, "_run") as run):
+              mock.patch("gallery.autotag.retag", return_value={"auto": 0, "folder": 0, "text": 0}), mock.patch("gallery.kinds.classify"),
+              mock.patch.object(program, "_run") as run):
             self.assertEqual(self.main("--tag-only", self.a), 0)
         model.assert_called_once()
         run.assert_not_called()

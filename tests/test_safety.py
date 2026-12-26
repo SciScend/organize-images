@@ -91,7 +91,7 @@ class OldDatabaseTest(Base):
         s = db.get_settings(c)
         self.assertEqual((s["max_auto_tags"], s["ocr_enabled"], s["ocr_tags"]), ("8", "1", "документ, договор"))
         # new things begin with a value that changes nothing
-        self.assertEqual(set(rows("SELECT kind, kind_by FROM images")), {("photo", "auto")})
+        self.assertEqual(set(rows("SELECT kind, kind_by FROM images")), {("photo", "")})
 
     def test_the_copy_next_to_it_is_the_old_database(self):
         before = self.old_database()
@@ -231,7 +231,7 @@ class BackupTest(Base):
 
         with (mock.patch("gallery.ai.get_model", return_value=mock.MagicMock()), mock.patch("gallery.ai.available", return_value=(True, "")),
               mock.patch.object(autotag, "embed_pending", slow), mock.patch.object(autotag, "retag", return_value={"auto": 0, "text": 0}),
-              mock.patch.object(autotag, "pending", return_value=[])):
+              mock.patch.object(autotag, "pending", return_value=[]), mock.patch("gallery.kinds.classify")):
             tagger = autotag.AutoTagger(self.db, self.base).start()
             self.addCleanup(tagger.stop)
             session = Session(self.db, tagger)

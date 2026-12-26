@@ -18,7 +18,7 @@ from urllib.parse import parse_qs, urlparse
 
 from PIL import Image, ImageOps
 
-from . import __version__, backup, db, ocr, verify
+from . import __version__, backup, db, kinds, ocr, verify
 from .session import Session
 
 STATIC = Path(__file__).parent / "static"
@@ -349,6 +349,9 @@ def make_handler(db_path: Path, thumbs: Path, session: Session):
                     return self._error("Миниатюрата не може да се създаде", HTTPStatus.INTERNAL_SERVER_ERROR)
                 return self._file(dest, "image/jpeg", cache=True)
 
+            kind = qs.get("kind", "")
+            if kind not in ("", *kinds.KINDS):
+                raise Problem("Непознат вид")
             conn = self._conn()
             try:
                 if url.path == "/api/images":
@@ -363,10 +366,11 @@ def make_handler(db_path: Path, thumbs: Path, session: Session):
                             offset=self._number(qs.get("offset", 0), "номер"),
                             limit=min(self._number(qs.get("limit", 200), "брой"), 1000),
                             folder=session.folder,
+                            kind=kind,
                         )
                     )
                 if url.path == "/api/tags":
-                    return self._json(db.tag_counts(conn, session.folder))
+                    return self._json(db.tag_counts(conn, session.folder, kind))
                 if url.path == "/api/tags/all":
                     return self._json(db.all_tags(conn))
                 if url.path == "/api/backups":
@@ -374,7 +378,9 @@ def make_handler(db_path: Path, thumbs: Path, session: Session):
                 if url.path == "/api/export":
                     return self._export(conn)
                 if url.path == "/api/counts":
-                    return self._json(db.view_counts(conn, session.folder))
+                    return self._json(db.view_counts(conn, session.folder, kind))
+                if url.path == "/api/kinds":
+                    return self._json(kinds.counts(conn, session.folder))
                 if url.path == "/api/roots":
                     return self._json(db.roots(conn))
                 if url.path == "/api/start":
@@ -382,7 +388,9 @@ def make_handler(db_path: Path, thumbs: Path, session: Session):
                 if url.path == "/api/auto":
                     status = dict(tagger.status) if tagger else {"state": "off", "message": "Изключено"}
                     settings = db.get_settings(conn)
-                    return self._json({"status": status, "settings": settings, "claude": verify.available()[0], "ocr": ocr.status(conn, settings, session.folder),
+                    return self._json({"status": status, "settings": settings, "claude": verify.available()[0],
+                                       "kind_dropped": int((conn.execute("SELECT value FROM settings WHERE key = 'by_kind_dropped'").fetchone() or ["0"])[0]),
+                                       "ocr": ocr.status(conn, settings, session.folder),
                                        "folder": session.folder})
                 if url.path == "/api/ocr/estimate":
                     # how many photos other OCR settings would read, before saving them
@@ -470,7 +478,20 @@ def make_handler(db_path: Path, thumbs: Path, session: Session):
                     except ValueError as e:
                         raise Problem(str(e)) from None
                     kick(full=False, delay=3)
-                    return self._json({"ok": True, **done, "tags": {} if done["global"] else db.tags_for(conn, done["ids"])})
+                    return self._json({"ok": True, **done, "kinds": kinds.of(conn, done["ids"]) if done["kinds"] else {},
+                                       "tags": {} if done["global"] or done["kinds"] else db.tags_for(conn, done["ids"])})
+                if path == "/api/kind":
+                    ids, kind = self._ids(conn, body), self._words(body, "kind")
+                    step = session.undo.before_kinds(conn, "смяна на вида", ids)
+                    try:
+                        kinds.set_kind(conn, ids, kind)
+                    except ValueError as e:
+                        session.undo.drop(step)
+                        raise Problem(str(e)) from None
+                    if kind == "auto" and (tagger is None or not tagger.ok):
+                        kinds.classify(conn)
+                    kick(full=False, delay=2)  # other rules apply now
+                    return self._json({"ok": True, "undo": step, "kinds": kinds.of(conn, ids)})
                 if path == "/api/backups":
                     backup.make(conn, db_path)
                     return self._json({"ok": True, "copies": backup.copies(db_path)})

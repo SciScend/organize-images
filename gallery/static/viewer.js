@@ -1,13 +1,13 @@
 // The opened photo: showing, zooming and turning it, its tags, and the text read from it.
 import { $, api, ask, btn, el, fail, icon, keepFocus, note, number, splitTags, store, toast } from "/static/ui.js";
-import { changeTags, focusPhoto, imageUrl, loadMore, photoTag, requestOcr, rotate, searchWords, sizeOf, state, suggestionRows, thumbUrl } from "/static/gallery.js";
+import { changeKind, changeTags, focusPhoto, imageUrl, loadMore, photoTag, requestOcr, rotate, searchWords, sizeOf, state, suggestionRows, thumbUrl } from "/static/gallery.js";
 import { ocrInfo, pollSoon } from "/static/status.js";
 
 const open = () => state.items[state.viewIndex];
 
 // ---------------------------------------------------------------- opening and moving
 export function openViewer(index) {
-  state.viewIndex = index; pick = 0;
+  state.viewIndex = index; pick = 0; docMode = savedMode();
   $("viewer").hidden = false; $("app").inert = true;
   renderViewer();
   $("viewer").focus();
@@ -58,6 +58,7 @@ export function renderViewer() {
   $("vOpen").href = imageUrl(it);
   $("vPrev").disabled = state.viewIndex === 0;
   $("vNext").disabled = state.viewIndex >= state.total - 1;
+  renderViewerKind();
   renderViewerTags();
   renderViewerText();
   const next = state.items[state.viewIndex + 1]; if (next) new Image().src = imageUrl(next);  // load the neighbour ahead
@@ -110,9 +111,22 @@ async function answer(action) {
   } finally { answering = false; }
 }
 
+// ---------------------------------------------------------------- kind
+export function renderViewerKind() {
+  const it = open();
+  if (!it) return;
+  $("vKind").querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", b.dataset.kind === it.kind));
+  const mine = it.kind_by === "manual";
+  $("vKindBy").textContent = mine ? "избран от вас" : "познат автоматично";
+  $("vKindAuto").hidden = !mine;
+}
+
 // ---------------------------------------------------------------- text read from the photo
 // "Photo and text" stays on from photo to photo and applies to the photos that have text.
-let docMode = store.get("docMode") === "1", textOpen = true;
+// Among the documents it is on from the start, and is remembered apart.
+const modeKey = () => (state.kind === "document" ? "docModeDocuments" : "docMode");
+const savedMode = () => (store.get(modeKey()) || (state.kind === "document" ? "1" : "0")) === "1";
+let docMode = false, textOpen = true;  // read again for every opened photo
 if (store.get("textWidth")) $("viewer").style.setProperty("--textw", store.get("textWidth"));
 const edit = { id: null, saved: "", box: null };  // the text being edited
 export const textDirty = () => !!edit.box && edit.box.isConnected && edit.box.value !== edit.saved;
@@ -125,7 +139,7 @@ async function leaveText() {
 }
 async function setDocMode(on) {
   if (on === docMode || (!on && !(await leaveText()))) return;
-  docMode = on; store.set("docMode", on ? "1" : "0");
+  docMode = on; store.set(modeKey(), on ? "1" : "0");
   if (open()) renderViewerText();
 }
 async function saveText(id) {
@@ -321,6 +335,8 @@ $("vRotL").onclick = () => rotate([open().id], -90);
 $("vRotR").onclick = () => rotate([open().id], 90);
 $("vDoc").onclick = () => setDocMode(!docMode);
 $("vClose").onclick = closeViewer;
+$("vKind").addEventListener("click", (e) => { const b = e.target.closest("[data-kind]"); if (b) changeKind([open().id], b.dataset.kind); });
+$("vKindAuto").onclick = () => { $("viewer").focus(); changeKind([open().id], "auto"); };
 $("vPrev").onclick = () => step(-1);
 $("vNext").onclick = () => step(1);
 $("vConfirm").onclick = () => answer("all");
@@ -344,6 +360,7 @@ export function viewerKey(e) {
   else if (!typing && plain && e.key === "ArrowLeft") step(-1);
   else if (field || !plain) return;
   else if (e.code === "KeyD") run(() => setDocMode(!docMode));
+  else if (e.code === "KeyK") run(() => changeKind([open().id], open().kind === "photo" ? "document" : "photo"));
   else if (e.code === "KeyR") run(() => rotate([open().id], e.shiftKey ? -90 : 90));
   else if (e.code === "KeyC") run(() => answer("all"));
   else if (e.code === "KeyY") run(() => answer("confirm"));

@@ -253,7 +253,7 @@ def _hand_over(url: str, folders: list[str], args) -> int:
 def _tag_only(args) -> int:
     import time
 
-    from . import db, ocr
+    from . import db, kinds, ocr
     from .ai import DEFAULT_MODEL, get_model
     from .autotag import embed_pending, retag
 
@@ -282,9 +282,11 @@ def _tag_only(args) -> int:
 
     n = embed_pending(conn, model, progress)
     ocr.sync_files(conn)
+    kinds.classify(conn, model)
     if ocr.available()[0] and (total := ocr.count_pending(conn, db.get_settings(conn))):
         print(f"Разпознаване на текста на {total} снимки…", flush=True)
         ocr.run_pending(conn, lambda d, t: print(f"  {d}/{t} снимки", flush=True) if d % 24 == 0 or d == t else None)
+        kinds.classify(conn, model)
     stats = retag(conn, model)
     print(f"Обработени {n} снимки. Автоматични тагове: {stats['auto']}, от папки: {stats['folder']}, "
           f"по текста: {stats['text']}.")

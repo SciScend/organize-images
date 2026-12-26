@@ -8,6 +8,9 @@
 4. Text (OCR, see ocr.py): a rule like "ЕВН -> ток", or a tag you put on a few
    documents by hand is suggested for documents with similar text.
 
+To the model all pages with text look alike, so documents get tags only from
+folder names and text, and photos do not learn from text (setting by_kind_enabled).
+
 Automatic tags are stored with source 'auto', 'folder' or 'text'. They are recomputed
 from scratch on every run, never override your own tags, and never come back on
 a photo you removed them from.
@@ -25,7 +28,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import db, ocr
+from . import db, kinds, ocr
 
 BATCH = 16
 
@@ -216,10 +219,24 @@ def _replace(conn, source: str, pairs: Found) -> int:
     return len(pairs)
 
 
+def _note_split(conn, on: str) -> None:
+    """When the different rules for documents begin, count the suggestions that go away,
+    so that the page can tell."""
+    before = conn.execute("SELECT value FROM settings WHERE key = 'by_kind_was'").fetchone()
+    if before and before[0] == on or not conn.execute("SELECT 1 FROM images WHERE kind_by != '' LIMIT 1").fetchone():
+        return
+    n = conn.execute("SELECT COUNT(*) FROM image_tags it JOIN images i ON i.id = it.image_id "
+                     "WHERE it.source = 'auto' AND i.kind = 'document'").fetchone()[0] if on == "1" else 0
+    with conn:
+        conn.executemany("INSERT OR REPLACE INTO settings(key, value) VALUES (?, ?)", [("by_kind_was", on), ("by_kind_dropped", str(n))])
+
+
 def retag(conn, model=None) -> dict:
     """Recompute automatic tags. Without a model only folder tags are refreshed."""
     settings = db.get_settings(conn)
     stats = {"folder": 0, "auto": 0, "text": 0}
+    if model is not None:
+        _note_split(conn, settings["by_kind_enabled"])
     # in PRIORITY order, so that a stronger source takes over the tags of a weaker one
     text: Found = ocr.learned_text_tags(conn, settings) if settings["text_learn_enabled"] == "1" else {}
     text.update(ocr.text_tags(conn))  # a rule is certain, so it wins
@@ -228,6 +245,10 @@ def retag(conn, model=None) -> dict:
     stats["folder"] = _replace(conn, "folder", {k: (None, "от името на папката") for k in folders})
     if model is not None:
         ids, X = load_embeddings(conn, model.name)
+        if settings["by_kind_enabled"] == "1" and len(ids):
+            documents = [r[0] for r in conn.execute("SELECT id FROM images WHERE kind = 'document'")]
+            keep = ~np.isin(ids, documents)
+            ids, X = ids[keep], X[keep]
         auto: Found = {}
         if settings["auto_enabled"] == "1":
             # SigLIP's probabilities are not calibrated, so no confidence is shown for them
@@ -340,13 +361,15 @@ class AutoTagger:
                 if self._interrupt.is_set():
                     continue
                 ocr.sync_files(conn)  # .md files written by Claude or by hand come first
+                kinds.classify(conn, model)
                 if ocr.available()[0] and ocr.pending(conn, limit=1, folder=folder):
-                    # after embedding: new photos may just have been tagged "документ"
+                    # after embedding: only now it is known which new photos are documents
                     self._set(state="ocr", done=0, total=ocr.count_pending(conn, db.get_settings(conn), folder),
                               message="Разпознаване на текста…")
                     ocr.run_pending(conn, lambda d, t: self._set(done=d, total=t), self._interrupt, folder)
                     if self._interrupt.is_set():
                         continue
+                    kinds.classify(conn, model)  # the new text decides the ones the model was not sure about
                 self._set(state="tagging", message="Поставяне на тагове…")
                 stats = retag(conn, model)
                 if model is None:
