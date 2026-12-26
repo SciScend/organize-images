@@ -11,12 +11,14 @@ state in six window sizes and both themes, and writes:
 - the problems, on the screen.
 
 The exit code is 0 when there is nothing to fix, 1 when there are two scroll bars inside or next to each
-other, a page that scrolls sideways, or too little contrast, and 2 when a screen could not be reached.
+other, a page that scrolls sideways, too little contrast, or a button that no scrolling can bring into
+the window, and 2 when a screen could not be reached.
 Clipped text, covered or small buttons and missing names are printed too, but do not change the code.
 
 Options for a part of it: --size 1440x900 --theme dark --screen viewer (part of a name; each may repeat).
 Without --size and --theme the dark theme is looked at in two of the sizes, and every kind of button also
-under the pointer and with the focus. It takes two or three minutes, --quick about one.
+under the pointer and with the focus; some screens also in 720x450, which is 200% zoom. It takes about
+four minutes, --quick a little over one.
 Google Chrome must be installed. docs/ui-audit.md says how the numbers were judged.
 """
 
@@ -45,6 +47,9 @@ TEXT, EDGE = 4.5, 3.0  # the least contrast of texts and icons, and of field bor
 STATES_AT = "1440x900"  # here every kind of button is also measured under the pointer and with the focus
 TOUCHED = {"start-known", "start-choose-folder", "gallery", "gallery-side", "view-review", "view-review-by-tag", "select-one", "tags", "tags-picked",
            "tag-photos", "viewer-many-tags", "text-to-check", "settings-suggestions", "settings-rules", "help-window"}  # enough for the size of every button
+ZOOM = "720x450"       # what is left of 1440x900 when the browser is zoomed to 200%
+ZOOMED = {"start-known", "gallery", "gallery-side", "view-review", "view-review-by-tag", "select-all", "tags", "tags-picked", "tags-merge",
+          "tag-photos", "viewer-long-text", "text-to-check", "settings-rules", "settings-data", "help-window"}
 BESIDE = 120           # px between two bars that run next to each other
 UNDER = 200            # px between two bars one under the other in the same column
 MANY_WORDS = "протокол за приемане и предаване на строителни работи по покрива и фасадата на вилата"
@@ -235,7 +240,7 @@ def seed(work: Path) -> None:
 
 MEASURE = r"""
 (opt) => {
-  const vw = innerWidth, vh = innerHeight, out = { scroll: [], page: null, contrast: [], clipped: [], covered: [], small: [], names: [], tiny: [] };
+  const vw = innerWidth, vh = innerHeight, out = { scroll: [], page: null, contrast: [], clipped: [], covered: [], unreachable: [], small: [], names: [], tiny: [] };
   const dialog = [...document.querySelectorAll('dialog[open]')].pop();
   const active = (e) => !e.closest('[inert]') && (!dialog || dialog.contains(e));
   const shown = (e) => e.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
@@ -360,6 +365,19 @@ MEASURE = r"""
 
   if (opt.colors) return out;  // the rest is the same in both themes
 
+  // ---- buttons under the edge of the window, with nothing that scrolls to them
+  for (const e of document.querySelectorAll('button, a[href], input, select, textarea')) {
+    const r = e.getBoundingClientRect();
+    if (!r.width || !r.height || r.bottom <= vh + 1 || !shown(e) || !active(e)) continue;
+    let way = false;
+    for (let x = e.parentElement, still = getComputedStyle(e).position === 'fixed'; x; x = x.parentElement) {
+      const cs = getComputedStyle(x), root = x === document.scrollingElement;
+      if (x.scrollHeight - x.clientHeight > 1 && (root ? !still : /auto|scroll/.test(cs.overflowY))) { way = true; break; }
+      if (cs.position === 'fixed') still = true;
+    }
+    if (!way) out.unreachable.push({ el: name(e), text: words(e), by: Math.round(r.bottom - vh) });
+  }
+
   // ---- clipped, covered, small, without a name
   const press = 'button, a[href], input, select, textarea, summary, [tabindex="0"]';
   for (const e of document.body.querySelectorAll('*')) {
@@ -379,7 +397,7 @@ MEASURE = r"""
     }
     if (!e.matches(press) || off(e)) continue;
     const label = (e.labels && [...e.labels].map((l) => l.textContent).join(' ')) || '';
-    if (!(e.getAttribute('aria-label') || e.getAttribute('aria-labelledby') || label.trim() || e.textContent.trim() || e.title)) out.names.push(at);
+    if (!(e.getAttribute('aria-label') || e.getAttribute('aria-labelledby') || label.trim() || (e.tagName !== 'SELECT' && e.innerText?.trim()) || e.title)) out.names.push(at);
     if (Math.min(r.width, r.height) < opt.least) out.tiny.push({ ...at, size: `${Math.round(r.width)}x${Math.round(r.height)}` });
     const x = r.left + r.width / 2, y = r.top + r.height / 2;
     if (x > 0 && x < vw && y > 0 && y < vh) {
@@ -426,6 +444,10 @@ class Walk:
     def click(self, what: str, **kw):
         self.p.locator(what).first.click(**kw)
 
+    def press(self, what: str):
+        """Also when the button is out of the window: that is reported on its own."""
+        self.p.locator(what).first.dispatch_event("click")
+
     def side(self):
         """The side is a drawer in a narrow window."""
         for b in ("#sideOpen", "#tmSide"):
@@ -461,7 +483,7 @@ class Walk:
 
     def setting(self, tab: str):
         self.side()
-        self.click("#openSettings")
+        self.press("#openSettings")
         self.click(f"#tab_{tab}")
         self.p.wait_for_selector(f"#panel_{tab}:not([hidden])")
 
@@ -1053,7 +1075,7 @@ def settings_restore(w):
 def help_window(w):
     w.go()
     w.side()
-    w.click("#openHelp")
+    w.press("#openHelp")
     w.p.wait_for_selector("#help[open]")
 
 
@@ -1068,7 +1090,7 @@ def message(w):
 # ================================================================ one browser
 
 SETTLED = """() => document.fonts.status === 'loaded' && !document.querySelector('.skeleton') &&
-  [...document.images].every((i) => i.complete || i.getBoundingClientRect().top > innerHeight || !i.checkVisibility())"""
+  [...document.images].every((i) => i.complete || i.getBoundingClientRect().top > innerHeight || i.getBoundingClientRect().bottom < 0 || !i.checkVisibility())"""
 NEXT_FRAME = "() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))"
 PRESS = "button, a[href], input, select, textarea, summary, [tabindex='0']"
 # what makes one button look different from another: not its words, but its classes, state and place
@@ -1195,6 +1217,8 @@ def states(page, opt: dict, theme: str, looks: set) -> list[dict]:
             page.mouse.move(0, 0)
             page.keyboard.press("Shift")  # so that the browser shows the focus, as after Tab
             e.evaluate("(e) => e.focus({ preventScroll: true })")
+            if not e.is_enabled():  # the focus on another field switched it off
+                continue
             out.append({"theme": theme, "state": "focus", **page.evaluate(MEASURE, {**opt, "element": e, "focus": True})})
         except Exception as err:
             out.append({"theme": theme, "state": "lost", "el": look, "text": str(err).splitlines()[0], "lines": []})
@@ -1223,6 +1247,8 @@ def report(results: list[dict]) -> int:
                 add("PAGE SCROLLS SIDEWAYS", f"{m['page']} px", at)
             for c in m["contrast"]:
                 add("CONTRAST", f"{c['ratio']}:1 instead of {c['need']}  {theme}  {c['kind']}  {c['el']}  {c['color']} on {c['ground']}", at)
+            for c in m["unreachable"]:
+                add("CANNOT BE REACHED", f"{c['el']}  {c['text']}", f"{at} ({c['by']} px under the window)")
             for s in m["scroll"]:
                 if s["x"]:
                     add("sideways lists", f"{s['el']}", f"{at} ({s['x']} px hidden)")
@@ -1247,7 +1273,7 @@ def report(results: list[dict]) -> int:
             if ring := s.get("ring"):
                 if not ring["width"] or ring["ratio"] < EDGE:
                     add("CONTRAST", f"{ring['ratio']}:1 instead of {EDGE}  {s['theme']}  focus ring  {s['el']}", at)
-                if ring["cut"] > 1:
+                if 1 < ring["cut"] <= 8:  # with more the button itself is partly scrolled away
                     add("focus ring is cut", f"{s['el']}  by  {ring['by']}  ({ring['cut']} px)", at)
     for kind in sorted(found, key=lambda k: not k.isupper()):
         print(f"\n== {kind}: {len(found[kind])}")
@@ -1306,6 +1332,7 @@ def main() -> int:
     plans = [({"sizes": wide}, screens, 4), ({"sizes": narrow}, screens, 2)]
     if everything:  # the narrow windows also under a finger
         plans.append(({"sizes": narrow, "touch": True, "themes": {s: THEMES[:1] for s in SIZES}}, [x for x in screens if x[0] in TOUCHED], 1))
+        plans.append(({"sizes": [ZOOM], "themes": {ZOOM: THEMES[:1]}}, [x for x in screens if x[0] in ZOOMED], 1))
     jobs = [{**base, **plan, "part": part[k::parts]} for plan, part, parts in plans if plan["sizes"] for k in range(parts) if part[k::parts]]
     for i, job in enumerate(jobs):
         job["port"] = args.port + 20 * i
