@@ -1,12 +1,15 @@
 import os
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 from PIL import Image
 
-from gallery import autotag, db
+from gallery import ai, autotag, db
 
 MODELS = Path(__file__).resolve().parent.parent / "data" / "models"
 COLORS = {"red": (255, 0, 0), "green": (0, 160, 0), "blue": (0, 0, 255)}
@@ -78,6 +81,26 @@ class AutoTagTest(unittest.TestCase):
     def test_embeddings_only_once(self):
         self.assertEqual(autotag.pending(self.conn, "fake"), [])
         self.assertEqual(autotag.embed_pending(self.conn, self.model), 0)
+
+    def test_similar_photos(self):
+        make(self.pics / "Друга" / "копие.jpg", "red")
+        db.scan_root(self.conn, self.root)
+        autotag.embed_pending(self.conn, self.model)
+        r1 = self.id_of("r1.jpg")
+        found = autotag.similar(self.conn, r1)
+        self.assertEqual(len(found), 7)  # without the photo itself
+        self.assertEqual(set(found[:2]), {self.id_of("r2.jpg"), self.id_of("копие.jpg")})
+        items = db.search(self.conn, among=found)["items"]
+        self.assertEqual([i["id"] for i in items], found)  # the nearest first
+        self.assertEqual([i["id"] for i in db.search(self.conn, "друга", among=found)["items"]], [self.id_of("копие.jpg")])
+        self.assertEqual(autotag.similar(self.conn, r1, folder=str(self.pics / "Вила")), [self.id_of("r2.jpg")])
+        with self.conn:
+            self.conn.execute("UPDATE images SET kind = 'document', kind_by = 'manual' WHERE id = ?", (self.id_of("r2.jpg"),))
+        self.assertEqual(autotag.similar(self.conn, r1, kind="document"), [self.id_of("r2.jpg")])
+        with self.conn:
+            self.conn.execute("DELETE FROM embeddings WHERE image_id = ?", (r1,))
+        self.assertEqual(autotag.similar(self.conn, r1), [])
+        self.assertEqual(db.search(self.conn, among=[])["total"], 0)
 
     def test_folder_tag_names(self):
         roots = [self.root]
@@ -174,6 +197,61 @@ class AutoTagTest(unittest.TestCase):
         os.utime(p, (1, 1))
         db.scan_root(self.conn, self.root)
         self.assertEqual(len(autotag.pending(self.conn, "fake")), 1)
+
+
+class DownloadTest(unittest.TestCase):
+    """The first start, when the model is not on the computer yet."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = Path(self.tmp.name)
+
+    def test_progress_from_the_growing_folder(self):
+        seen, first = [], threading.Event()
+        (self.dir / "old").write_bytes(b"x" * 50_000)
+
+        def progress(size):
+            seen.append(size)
+            first.set()
+
+        with ai._watch_download(self.dir, progress, every=0.01):
+            self.assertTrue(first.wait(5))
+            (self.dir / "model.part").write_bytes(os.urandom(200_000))
+            end = time.time() + 5
+            while seen[-1] < 200_000 and time.time() < end:
+                time.sleep(0.01)
+        self.assertEqual(seen[0], 0)  # what was there before does not count
+        self.assertGreaterEqual(seen[-1], 200_000)
+        n = len(seen)
+        time.sleep(0.05)
+        self.assertEqual(len(seen), n)
+
+    def test_the_page_learns_about_the_download_and_why_it_failed(self):
+        states = []
+
+        def no_net(name, cache_dir, on_download):
+            on_download(300_000_000)
+            states.append(dict(tagger.status))
+            raise ai.NoModel("Моделът не може да се изтегли.")
+
+        with mock.patch("gallery.ai.get_model", no_net), mock.patch("gallery.ai.available", return_value=(True, "")):
+            tagger = autotag.AutoTagger(self.dir / "g.db", self.dir)
+            tagger.start()
+            self.addCleanup(tagger.stop)
+            tagger.request()
+            end = time.time() + 10
+            while tagger.status["state"] != "error" and time.time() < end:
+                time.sleep(0.02)
+        self.assertEqual([states[0][k] for k in ("state", "done", "total")], ["loading", 300_000_000, ai.DOWNLOAD_SIZE])
+        self.assertIn("Изтегляне", states[0]["message"])
+        self.assertEqual(tagger.status["message"], "Моделът не може да се изтегли.")
+
+    def test_without_internet(self):
+        nothing = mock.Mock(from_pretrained=mock.Mock(side_effect=OSError("offline")))
+        with mock.patch.dict("sys.modules", {"torch": mock.Mock(), "transformers": mock.Mock(AutoModel=nothing, AutoProcessor=nothing)}):
+            with self.assertRaisesRegex(ai.NoModel, "интернет"):
+                ai.ImageModel(cache_dir=self.dir)
 
 
 @unittest.skipUnless((MODELS / "models--google--siglip2-base-patch16-224").exists(), "model not downloaded")

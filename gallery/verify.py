@@ -19,7 +19,7 @@ from PIL import Image, ImageOps
 
 from . import db, ocr
 
-MODEL = "opus"
+MODEL = "claude-opus-5-6"  # pinned: the label written in the checked texts comes from it
 TIMEOUT = 15 * 60
 SIDE = 2400  # longer side of each half; Claude scales images down beyond ~2000 px anyway
 
@@ -38,12 +38,18 @@ PROMPT = """Проверяваш и поправяш текст, прочете�
    - `[?]` или `[нечетливо]`, които вече можеш да прочетеш ясно: замени ги с текста.
    - Място, което и ти не можеш да прочетеш със сигурност: сложи `[?]` или `[нечетливо]`. Никога не допълвай с догадки.
    - Пропуснат ред или блок: добави го на мястото му.
-5. Във front matter (между редовете ---) допиши към `extracted_by:` текста `, checked by Opus-5`
-   или добави `extracted_by: checked by Opus-5`, ако го няма. Сложи `vision_confidence:` (high, medium
+5. Във front matter (между редовете ---) допиши към `extracted_by:` текста `, checked by {label}`
+   или добави `extracted_by: checked by {label}`, ако го няма. Сложи `vision_confidence:` (high, medium
    или low) и `unclear:` (броят на [?] и [нечетливо]) според твоята оценка, и `corrections: <брой поправки>`.
    Останалите редове на front matter не ги пипай.
 
 Не отваряй други файлове и не пускай команди. Накрая отговори с един ред: броят на поправките."""
+
+
+def label(model: str) -> str:
+    """The model's name in `extracted_by`: claude-opus-4-1 -> Opus-4.1, claude-opus-4 -> Opus-4."""
+    name, *version = model.removeprefix("claude-").split("-")
+    return f"{name.capitalize()}-{'.'.join(version)}"
 
 
 def available() -> tuple[bool, str]:
@@ -56,6 +62,37 @@ def status(image_id: int) -> dict | None:
     with _lock:
         job = _jobs.get(image_id)
         return dict(job) if job else None
+
+
+def running() -> bool:
+    with _lock:
+        return any(j["state"] == "running" for j in _jobs.values())
+
+
+def previous_file(db_path: Path, image_path: str) -> Path:
+    """Where the text from before the last check is kept."""
+    return ocr.text_file(Path(db_path).parent / "texts-previous", image_path)
+
+
+def put_back(conn, image_id: int, db_path: Path) -> None:
+    """Swap the text with the one from before the check. Doing it again swaps them back."""
+    img = db.get_image(conn, image_id)
+    if img is None:
+        raise ValueError("Няма такава снимка")
+    old, md = previous_file(db_path, img["path"]), ocr.text_file(ocr.texts_root(conn), img["path"])
+    if not old.is_file() or not md.is_file():
+        raise ValueError("Няма запазен предишен текст")
+    if (status(image_id) or {}).get("state") == "running":
+        raise ValueError("Изчакайте да свърши проверката с Opus")
+    before, now = old.read_bytes(), md.read_bytes()
+    front = ocr.parse_md(now.decode("utf-8"))[0]
+    if front.get("tags_by"):  # the tags are not a part of the text, and stay when it goes back
+        before = ocr.with_front(before.decode("utf-8"), {k: front.get(k, "") for k in ("tags", "tags_by")}).encode("utf-8")
+    for path, data in ((old, now), (md, before)):
+        tmp = path.with_suffix(".tmp")
+        tmp.write_bytes(data)
+        os.replace(tmp, path)
+    ocr._load_file(conn, img, md)
 
 
 def _halves(src: str, rotation: int, work: Path) -> list[Path]:
@@ -104,8 +141,11 @@ def _run(src: str, rotation: int, md: Path, work: Path, image_id: int, db_path: 
 
     try:
         part1, part2 = _halves(src, rotation, work)
-        prompt = PROMPT.format(md=md, part1=part1, part2=part2)
+        prompt = PROMPT.format(md=md, part1=part1, part2=part2, label=label(MODEL))
         before = md.stat().st_mtime
+        old = previous_file(db_path, src)
+        old.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(md, old)
         r = subprocess.run(
             # the prompt goes on stdin: --add-dir takes several values and would swallow it
             ["claude", "-p", "--model", MODEL, "--allowedTools", "Read,Edit",

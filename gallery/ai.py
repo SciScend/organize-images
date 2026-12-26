@@ -6,19 +6,26 @@ Hugging Face into the data folder and then used offline.
 
 from __future__ import annotations
 
+import importlib.util
 import os
 import threading
+from contextlib import contextmanager
 
 import numpy as np
 from PIL import Image, ImageOps
 
 DEFAULT_MODEL = "google/siglip2-base-patch16-224"
+DOWNLOAD_SIZE = 1_500_000_000  # bytes, about
+
+
+class NoModel(Exception):
+    """The model is not on this computer and cannot be downloaded."""
 
 
 class ImageModel:
     """Thin wrapper: normalized image/text embeddings plus SigLIP's sigmoid score."""
 
-    def __init__(self, name: str = DEFAULT_MODEL, cache_dir: str | os.PathLike | None = None):
+    def __init__(self, name: str = DEFAULT_MODEL, cache_dir: str | os.PathLike | None = None, on_download=None):
         import torch
         from transformers import AutoModel, AutoProcessor
 
@@ -29,8 +36,13 @@ class ImageModel:
             self.model = AutoModel.from_pretrained(name, cache_dir=cache_dir, local_files_only=True)
             self.processor = AutoProcessor.from_pretrained(name, cache_dir=cache_dir, local_files_only=True)
         except OSError:
-            self.model = AutoModel.from_pretrained(name, cache_dir=cache_dir)
-            self.processor = AutoProcessor.from_pretrained(name, cache_dir=cache_dir)
+            with _watch_download(cache_dir, on_download):
+                try:
+                    self.model = AutoModel.from_pretrained(name, cache_dir=cache_dir)
+                    self.processor = AutoProcessor.from_pretrained(name, cache_dir=cache_dir)
+                except OSError as e:
+                    raise NoModel("Моделът за разпознаване не може да се изтегли. Нужни са интернет и около "
+                                  "1,5 GB място. После опитайте отново.") from e
         self.model.eval()
         self.scale = float(self.model.logit_scale.detach().exp())
         self.bias = float(self.model.logit_bias.detach())
@@ -77,6 +89,41 @@ class ImageModel:
         return 1.0 / (1.0 + np.exp(-(image_vecs @ text_vecs.T * self.scale + self.bias)))
 
 
+def _size(folder: str | os.PathLike) -> int:
+    """Bytes on the disk, also in files that are still being written."""
+    total = 0
+    for path, _, names in os.walk(folder):
+        for name in names:
+            try:
+                total += os.lstat(os.path.join(path, name)).st_blocks * 512
+            except OSError:
+                pass  # renamed meanwhile
+    return total
+
+
+@contextmanager
+def _watch_download(folder: str | os.PathLike | None, on_download, every: float = 1.0):
+    """Call on_download(bytes so far) while the block runs. The growing folder tells more simply
+    than the progress bars of the library, which change from version to version."""
+    if folder is None or on_download is None:
+        yield
+        return
+    before, end = _size(folder), threading.Event()
+
+    def watch():
+        while not end.is_set():
+            on_download(max(0, _size(folder) - before))
+            end.wait(every)
+
+    thread = threading.Thread(target=watch, daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        end.set()
+        thread.join()
+
+
 def _normalize(x: np.ndarray) -> np.ndarray:
     return x / np.maximum(np.linalg.norm(x, axis=1, keepdims=True), 1e-12)
 
@@ -85,10 +132,10 @@ _models: dict[str, ImageModel] = {}
 _models_lock = threading.Lock()
 
 
-def get_model(name: str = DEFAULT_MODEL, cache_dir: str | os.PathLike | None = None) -> ImageModel:
+def get_model(name: str = DEFAULT_MODEL, cache_dir: str | os.PathLike | None = None, on_download=None) -> ImageModel:
     with _models_lock:
         if name not in _models:
-            _models[name] = ImageModel(name, cache_dir)
+            _models[name] = ImageModel(name, cache_dir, on_download)
         return _models[name]
 
 
@@ -101,10 +148,9 @@ def from_blob(blob: bytes) -> np.ndarray:
 
 
 def available() -> tuple[bool, str]:
-    try:
-        import torch  # noqa: F401
-        import transformers  # noqa: F401
-    except ImportError as e:
-        return False, f"Липсва библиотека за автоматично тагване: {e.name}"
+    # only looked for: importing them takes seconds, and the window must open at once
+    for name in ("torch", "transformers"):
+        if importlib.util.find_spec(name) is None:
+            return False, f"Липсва библиотека за автоматично тагване: {name}"
     return True, ""
 

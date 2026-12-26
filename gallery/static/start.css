@@ -1,0 +1,52 @@
+/* The start screen: which folder to open, how far it is, what went wrong.
+   Variables and components come from ui.css; no colors are defined here. */
+body { display: flex; flex-direction: column; min-height: 100dvh; height: auto; }
+.bar { padding: var(--s3); min-height: calc(var(--h) + 2 * var(--s3)); }
+body > footer { display: flex; justify-content: center; padding: var(--s4); }
+body > footer .btn { color: var(--muted); }
+.start { flex: 1; width: min(560px, 100%); margin: 0 auto; padding: 5dvh var(--s4) var(--s5); }
+.start > header { display: flex; flex-direction: column; align-items: center; gap: var(--s3); padding-bottom: var(--s5); }
+.start h1 { font-size: 1.75rem; font-weight: 700; }
+.screen { display: flex; flex-direction: column; gap: var(--s4); }
+.screen > .lead { text-align: center; color: var(--muted); max-width: 44ch; margin: 0 auto; }
+.screen > .btn { align-self: center; }
+.screen > h2 { font-size: var(--t-m); margin: var(--s2) 0 calc(-1 * var(--s2)); }
+.screen > .note { align-items: center; }
+.screen > .note .btn { flex: none; white-space: nowrap; }
+
+/* the folder that Enter opens */
+.main { display: flex; align-items: center; gap: var(--s4); width: 100%; padding: var(--s4) var(--s5); border: 0; border-radius: var(--r-l);
+  background: var(--accent); color: var(--accent-ink); text-align: left; cursor: pointer; box-shadow: var(--shadow-1); transition: background var(--quick); }
+.main:hover { background: var(--accent-hover); }
+.main .name { display: block; font-size: var(--t-xl); font-weight: 650; line-height: 1.25; overflow-wrap: anywhere; }
+.main .where { display: block; font-size: var(--t-s); overflow-wrap: anywhere; }
+.main > .icon { width: 28px; height: 28px; }
+
+.known { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-l); padding: var(--s1); }
+.known li { display: flex; align-items: center; gap: var(--s1); }
+.known li + li { border-top: 1px solid var(--line); }
+.known .open { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--s3); min-height: 48px; padding: var(--s1) var(--s3);
+  border: 0; border-radius: var(--r-m); background: none; text-align: left; line-height: 1.3; }
+div.open .name { color: var(--muted); }
+button.open { cursor: pointer; }
+button.open:hover { background: var(--hover); }
+button.open:focus-visible { outline-offset: -2px; }
+.known .icon { color: var(--muted); }
+.known .name, .known .where { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.known .name { font-weight: 550; }
+.known .where, .known .n { color: var(--muted); font-size: var(--t-s); }
+.known .n { flex: none; }
+.known .gone { color: var(--danger); font-size: var(--t-s); flex: none; }
+.known .btn { margin-right: var(--s1); }
+
+.working { display: flex; flex-direction: column; gap: var(--s3); align-items: stretch; text-align: center; }
+.working h2, .problem h2 { font-size: var(--t-l); overflow-wrap: anywhere; }
+.working:focus { outline: 0; }
+.working .btn { align-self: center; }
+.problem { display: flex; flex-direction: column; align-items: center; gap: var(--s3); text-align: center; overflow-wrap: anywhere; }
+.problem .icon.l { color: var(--danger); }
+.problem p { color: var(--muted); }
+@media (max-width: 640px) {
+  .start { padding-top: var(--s4); }
+  .main { padding: var(--s4); gap: var(--s3); }
+}

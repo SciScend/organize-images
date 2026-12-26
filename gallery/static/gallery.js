@@ -1,0 +1,617 @@
+// The gallery screen: list of photos, views, tags and folders at the side, selected photos.
+import { $, api, btn, busy, dialog, el, emptyState, fail, icon, keepFocus, number, percent, photos, plural, sourceText, splitTags, store, tag, toast } from "/static/ui.js";
+import { openViewer, renderViewer, renderViewerKind, renderViewerTags, textDirty } from "/static/viewer.js";
+import { pollSoon } from "/static/status.js";
+
+const PAGE = 200, BIG_PAGE = 1000;
+const TAGS_ON_CARD = 5;
+export const state = {
+  items: [], byId: new Map(), total: 0, loading: false, done: false, failed: false, reqId: 0, listId: 0,
+  view: "", kind: store.get("kind") || "", selected: new Map(), lastClicked: null, viewIndex: -1, tags: [], folder: null, counts: {}, marks: [],
+  screen: "",   // "tags" while the tags are put in order (tags.js) over the photos
+  suggest: "",  // the tag of the review by tag
+  like: null,   // the photo whose similar ones are shown
+  touched: new Set(),  // photos changed since the list was loaded; they may not be in it any more
+};
+const cards = new Map();     // photo id -> its element, only for the photos near the visible part
+const expanded = new Set();  // photos that show all their tags
+const VIEWS = { "": "Всички снимки", untagged: "Без тагове", review: "За преглед", check_text: "Текст за проверка" };
+const KIND = { photo: "Снимки", document: "Документи" };
+
+const roomy = () => state.view === "review" && !state.suggest;  // big cards with every suggestion
+
+// ---------------------------------------------------------------- list
+function query() {
+  const p = new URLSearchParams({ q: $("q").value, sort: $("sort").value });
+  if (state.view) p.set(state.view, "1");
+  if (state.suggest) p.set("suggest", state.suggest);
+  if (state.like) p.set("like", state.like.id);
+  if (state.kind) p.set("kind", state.kind);
+  return p;
+}
+export async function reload() {
+  Object.assign(state, { items: [], byId: new Map(), total: 0, done: false, failed: false, lastClicked: null, touched: new Set(), listId: state.listId + 1 });
+  if (state.suggest) state.selected.clear();
+  expanded.clear();
+  $("qClear").hidden = !$("q").value;
+  $("empty").hidden = true;
+  const waiting = setTimeout(skeleton, 150);
+  clearGrid(); $("scroll").scrollTop = 0;
+  renderTagList();
+  try { await loadMore(true); } finally { clearTimeout(waiting); }
+  if (state.suggest) await selectAll();  // every photo is a "yes" until its mark is taken away
+}
+function skeleton() {
+  $("grid").style.setProperty("--columns", measure());
+  $("grid").replaceChildren(el("div", { className: "rows", "aria-hidden": "true" }, Array.from({ length: 18 }, () => el("div", { className: "card" }, el("div", { className: "ph skeleton" })))));
+}
+export async function loadMore(fresh = false, limit = PAGE) {
+  if ((state.loading && !fresh) || state.done) return;
+  state.loading = true; state.failed = false;
+  const id = ++state.reqId;
+  try {
+    let data, news, at = Math.max(0, state.items.length - state.touched.size);
+    do {  // a reviewed photo leaves the list on the server, so the rest moves up; ask from earlier and skip the known ones
+      const p = query(); p.set("offset", at); p.set("limit", limit);
+      data = await api("/api/images?" + p);
+      if (id !== state.reqId) return;  // a newer search superseded this one
+      news = data.items.filter((it) => !state.byId.has(it.id));
+      at += data.items.length;
+    } while (!news.length && data.items.length && at < data.total);
+    if (fresh) { clearGrid(); state.marks = data.marks; }
+    for (const it of news) {
+      it.index = state.items.length;
+      state.items.push(it); state.byId.set(it.id, it);
+      if (state.selected.has(it.id)) state.selected.set(it.id, it);
+    }
+    state.done = !data.items.length || at >= data.total;
+    state.total = state.done ? state.items.length : Math.max(data.total, state.items.length);
+    layOut();
+    if (fresh) makeCurrent(0);
+    $("sentinel").replaceChildren();
+    renderCount(); syncSelection();
+  } catch (e) {
+    if (id !== state.reqId) return;
+    state.failed = true;
+    const again = btn({ label: "Опитай пак", icon: "refresh-cw", onclick: () => (fresh ? reload() : loadMore()) });
+    if (fresh) {
+      clearGrid(); $("count").textContent = "";
+      showEmpty({ icon: "unplug", title: "Снимките не се заредиха", text: e.message + ".", actions: [again] });
+    } else $("sentinel").replaceChildren(again);
+  } finally { if (id === state.reqId) state.loading = false; }
+  if (!state.done && !state.failed && sentinelNear()) loadMore();  // the page is not full yet
+}
+const sentinelNear = () => $("sentinel").getBoundingClientRect().top < window.innerHeight + 600;
+new IntersectionObserver((es) => { if (es[0].isIntersecting && state.items.length && !state.failed) loadMore(); },
+  { root: $("scroll"), rootMargin: "900px" }).observe($("sentinel"));
+
+function showEmpty(what) { $("empty").replaceChildren(...emptyState(what)); $("empty").hidden = false; }
+export function renderCount() {
+  $("viewTitle").textContent = title();
+  $("count").textContent = photos(state.total);
+  $("selAll").disabled = !state.total;
+  $("likeStop").hidden = !state.like;
+  $("sort").disabled = !!state.like;  // the nearest is first
+  $("startReview").hidden = state.view !== "review" || !state.total || !!state.suggest;
+  if (state.total) { $("empty").hidden = true; return; }
+  const q = $("q").value.trim();
+  const clear = btn({ label: "Изчисти търсенето", icon: "x", onclick: () => search("") });
+  const all = state.view ? btn({ label: "Покажи всички снимки", icon: "images", onclick: () => setView("") })
+    : btn({ label: "Покажи и снимките, и документите", icon: "images", onclick: () => setKind("") });
+  const inside = [state.view && VIEWS[state.view], state.kind && KIND[state.kind]].filter(Boolean).map((x) => `"${x}"`).join(" и ");
+  if (state.like && !q && !state.kind) showEmpty({ icon: "images", title: "Няма подобни снимки", text: "Сравняват се само снимките, които програмата вече е разгледала.",
+    actions: [btn({ label: "Покажи всички снимки", icon: "images", onclick: () => setView("") })] });
+  else if (q) showEmpty({ icon: "search", title: `Няма снимки за ${q}`,
+    text: inside ? `Търси се само в ${inside}.` : "Опитайте с по-кратка дума или с друг таг.", actions: inside ? [clear, all] : [clear] });
+  else if (state.view === "untagged") showEmpty({ icon: "tag", title: "Всички снимки имат тагове", actions: [all] });
+  else if (state.view === "review") showEmpty({ icon: "list-checks", title: "Няма предложения за преглед", text: "Новите предложения ще се появят тук.", actions: [all] });
+  else if (state.view === "check_text") showEmpty({ icon: "file-text", title: "Няма текст за проверка", text: "Тук идват текстовете, които са отбелязани за проверка.", actions: [all] });
+  else if (state.kind) showEmpty({ icon: state.kind === "photo" ? "image" : "file-text", title: state.kind === "photo" ? "Тук няма обикновени снимки" : "Тук няма документи",
+    text: "Видът се познава автоматично, а от отворената снимка се сменя ръчно.", actions: [all] });
+  else showEmpty({ icon: "images", title: "В папката няма снимки", text: "Сложете снимки в нея и пресканирайте, или отворете друга папка.",
+    actions: [btn({ label: "Пресканирай", icon: "refresh-cw", onclick: () => $("rescan").click() }), btn({ label: "Смени папката", icon: "folder-open", onclick: changeFolder })] });
+}
+const title = () => (state.like ? `Подобни на ${state.like.name}` : !state.view && state.kind ? KIND[state.kind] : VIEWS[state.view]);
+export function setKind(kind) {
+  state.kind = kind; store.set("kind", kind);
+  loadTags().catch(() => {});
+  return reload();
+}
+export function showSimilar(it) {
+  state.like = it; $("q").value = "";
+  if (state.kind) { state.kind = ""; store.set("kind", ""); loadTags().catch(() => {}); }
+  return setView("", it);
+}
+// Another screen in the place of the photos. They keep their layout and scroll position behind it.
+export function showScreen(name) {
+  state.screen = name;
+  $("tagPane").hidden = !name; $("photoPane").inert = !!name; $("photoPane").classList.toggle("behind", !!name);
+  renderViews();
+}
+export function setView(view, like = null) {
+  if (state.screen) showScreen("");
+  state.like = like;
+  if (state.suggest) { state.suggest = ""; state.selected.clear(); syncSelection(); }
+  state.view = view;
+  renderViews(); closeSide();
+  return reload();
+}
+export function reviewTag(name) {
+  state.suggest = name; state.selected.clear();
+  renderByTag(); syncSelection();
+  return reload();
+}
+const waitingTags = () => state.tags.filter((t) => t.auto).sort((a, b) => b.auto - a.auto || a.name.localeCompare(b.name));
+function renderByTag() {
+  const list = waitingTags(), box = $("byTag");
+  box.hidden = state.view !== "review" || (!list.length && !state.suggest);
+  if (state.suggest && !list.some((t) => t.name === state.suggest)) list.unshift({ name: state.suggest, auto: 0 });
+  box.replaceChildren(el("option", { value: "" }, "Всички предложения"), ...list.map((t) => el("option", { value: t.name }, `${t.name} (${number(t.auto)})`)));
+  box.value = state.suggest;
+}
+export function search(q) { $("q").value = q; return reload(); }
+function renderViews() {
+  renderByTag();
+  document.querySelectorAll("#views [data-view]").forEach((b) => b.setAttribute("aria-current", !state.screen && b.dataset.view === state.view));
+  $("openTags").setAttribute("aria-current", state.screen === "tags");
+  $("viewTitle").textContent = title();
+  document.querySelector("#views [data-view=check_text]").hidden = state.kind === "photo" && state.view !== "check_text" && !state.counts.check_text;
+  document.querySelectorAll("#views [data-count]").forEach((s) => { const n = state.counts[s.dataset.count]; s.textContent = n == null ? "" : number(n); });
+}
+
+// ---------------------------------------------------------------- the grid
+// The photos are laid out in blocks of a few rows. Only the blocks near the visible part
+// hold elements; the others are empty boxes of the same height. So 10 000 photos scroll like 100.
+const ROWS = 4, NEAR = 1200;
+let blocks = [], columns = 0;
+const near = new IntersectionObserver((es) => {
+  for (const e of es) if (e.target.isConnected) (e.isIntersecting ? fill : drain)(blocks[e.target.dataset.n]);
+  const first = blocks.find((b) => b.live);
+  if (first && !cardAt(current)) makeCurrent(first.from);  // Tab always finds one photo
+}, { root: $("scroll"), rootMargin: `${NEAR}px 0px` });
+
+function measure() {
+  const least = roomy() ? 272 : innerWidth <= 640 ? 150 : 196, gap = 16;
+  const w = $("grid").clientWidth;
+  return Math.max(1, Math.floor((w + gap) / (Math.min(least, w) + gap)));
+}
+function clearGrid() { near.disconnect(); cards.clear(); blocks = []; columns = 0; $("grid").replaceChildren(); }
+// makes boxes for the photos that do not have one yet
+function layOut() {
+  if (!columns) { columns = measure(); $("grid").style.setProperty("--columns", columns); $("grid").classList.toggle("review", roomy()); }
+  const size = columns * ROWS, last = blocks[blocks.length - 1];
+  if (last && last.live) { drain(last, true); fill(last); }  // it may have had room for more
+  while (blocks.length * size < state.items.length) {
+    const box = el("div", { className: "rows", role: "presentation", "data-n": blocks.length });
+    const b = { box, from: blocks.length * size, live: false };
+    blocks.push(b); box.style.height = `${guess(b)}px`;
+    $("grid").append(box);
+    if (blocks.length < 3) fill(b);  // the first screen appears at once
+    near.observe(box);
+  }
+}
+const photosOf = (b) => state.items.slice(b.from, b.from + columns * ROWS);
+function guess(b) {
+  const w = $("grid").clientWidth / columns;
+  return Math.ceil(photosOf(b).length / columns) * (roomy() ? w * .75 + 190 : w + 70);
+}
+function fill(b) {
+  if (!b || b.live) return;
+  b.live = true; b.box.style.height = "";
+  b.box.replaceChildren(...photosOf(b).map(card));
+}
+function drain(b, always) {
+  if (!b || !b.live || (!always && b.box.contains(document.activeElement))) return;
+  b.live = false; b.box.style.height = `${b.box.offsetHeight}px`;
+  photosOf(b).forEach((it) => cards.delete(it.id));
+  b.box.replaceChildren();
+}
+// another width: other rows, with the same photo on top
+new ResizeObserver(() => {
+  if (!columns || measure() === columns) return;
+  const top = $("scroll").getBoundingClientRect().top, moved = $("scroll").scrollTop > 0;
+  const first = state.items.findIndex((it) => cards.get(it.id)?.getBoundingClientRect().bottom > top);
+  clearGrid(); layOut(); makeCurrent(Math.max(0, first));
+  if (first > 0 && moved) { const b = blocks[Math.floor(first / (columns * ROWS))]; fill(b); cardAt(first).scrollIntoView({ block: "start" }); }
+}).observe($("grid"));
+
+// ---------------------------------------------------------------- one photo in the grid
+// a changed file has another address, so the browser does not show the old one
+const version = (it) => `?v=${it.v}${it.rotation ? "&r=" + it.rotation : ""}`;
+export const thumbUrl = (it) => `/thumb/${it.id}${version(it)}`;
+export const imageUrl = (it) => `/image/${it.id}${version(it)}`;
+export const sizeOf = (it) => (it.rotation % 180 ? [it.height, it.width] : [it.width, it.height]);
+
+function card(it) {
+  const sel = state.selected.has(it.id);
+  const [w, h] = sizeOf(it);
+  const img = el("img", { loading: "lazy", decoding: "async", alt: "", draggable: false });
+  img.onerror = () => img.replaceWith(el("span", { className: "broken" }, icon("image-off"), "Файлът не може да се прочете"));
+  img.src = thumbUrl(it);
+  const open = el("button", { type: "button", className: "open", "data-key": "open:", title: it.path,
+    "aria-label": `${it.name}. ${it.tags.length ? `Тагове: ${it.tags.join(", ")}` : "Без тагове"}` }, img);
+  const check = el("button", { type: "button", className: "check", role: "checkbox", "aria-checked": String(sel), "data-key": "check:",
+    title: "Избери (Интервал). С Shift избира поредица.", "aria-label": `Избери ${it.name}` }, icon("check", "s"));
+  const fit = el("div", { className: "fit " + (w / h >= (roomy() ? 4 / 3 : 1) ? "wide" : "tall") }, open, check);
+  fit.style.aspectRatio = `${w} / ${h}`;
+  const c = el("div", { className: "card" + (sel ? " sel" : ""), role: "listitem", "aria-posinset": it.index + 1, "aria-setsize": state.total },
+    el("div", { className: "ph" }, fit),
+    el("div", { className: "meta" }, el("div", { className: "fname", title: it.path }, it.name), state.suggest ? answerPart(it) : roomy() ? reviewPart(it) : cardTags(it)));
+  c.dataset.id = it.id;
+  check.onclick = (ev) => toggleSelect(it.index, ev.shiftKey);
+  open.onclick = (ev) => {
+    if (ev.shiftKey || ev.ctrlKey || ev.metaKey || state.selected.size || state.suggest) toggleSelect(it.index, ev.shiftKey);
+    else openViewer(it.index);
+  };
+  cards.set(it.id, c);
+  setTab(c, it.index === current);
+  return c;
+}
+// A suggestion is confirmed by a click; a click on a confirmed one makes it a suggestion again.
+export function photoTag(it, t, opts = {}) {
+  const suggest = it.auto.includes(t), confirmed = it.confirmed.includes(t);
+  return tag(t, { suggest, info: it.info[t], ...opts,
+    onMain: suggest || confirmed ? () => changeTags(suggest ? "confirm" : "unconfirm", [it.id], [t]) : null,
+    mainTitle: suggest ? "Потвърди предложението" : confirmed ? "Потвърдено предложение. Клик го връща за преглед" : "" });
+}
+function cardTags(it) {
+  if (!it.tags.length) return null;
+  const all = expanded.has(it.id) || it.tags.length <= TAGS_ON_CARD + 1;
+  const box = el("div", { className: "tags" }, (all ? it.tags : it.tags.slice(0, TAGS_ON_CARD)).map((t) => photoTag(it, t)));
+  if (!all) box.append(el("button", { type: "button", className: "rest", "data-key": "rest:", title: "Покажи всички тагове",
+    onclick: () => { expanded.add(it.id); refreshCard(it); } }, `още ${it.tags.length - TAGS_ON_CARD}`));
+  return box;
+}
+// the suggestions of a photo as a list with the two answers; also used in the opened photo
+export function suggestionRows(it) {
+  return it.auto.map((t) => {
+    const info = it.info[t], pct = percent(info);
+    return el("li", {}, el("div", { className: "what" }, el("strong", {}, t),
+      pct != null && el("span", { className: "n" + (pct < 65 ? " low" : ""), title: `Увереност ${pct}%${pct < 65 ? ", ниска" : ""}` }, `${pct}%`),
+      el("span", { className: "why" }, sourceText(info))),
+      btn({ icon: "check", small: true, title: `Потвърди: ${t}`, "data-key": `ok:${t}`, onclick: () => changeTags("confirm", [it.id], [t]) }),
+      btn({ icon: "x", small: true, title: `Отхвърли: ${t}. Няма да се предложи пак за тази снимка`, "data-key": `no:${t}`, onclick: () => changeTags("remove", [it.id], [t]) }));
+  });
+}
+// in the review by tag: why it is suggested, or that it was answered in the opened photo
+function answerPart(it) {
+  const info = it.info[state.suggest], pct = percent(info);
+  if (!it.auto.includes(state.suggest)) return el("div", { className: "done" }, icon("check", "s"), "Прегледана");
+  return el("div", { className: "why" }, pct != null && `${pct}% `, sourceText(info));
+}
+function reviewPart(it) {
+  const mine = it.tags.filter((t) => !it.auto.includes(t));
+  return el("div", {},
+    it.auto.length ? el("ul", { className: "suggestions", "aria-label": "Предложения" }, suggestionRows(it)) : el("div", { className: "done" }, icon("check", "s"), "Прегледана"),
+    it.auto.length > 1 && btn({ label: "Потвърди всички", icon: "check-check", small: true, kind: "all", "data-key": "all:", onclick: () => changeTags("confirm", [it.id], []) }),
+    mine.length ? el("div", { className: "tags" }, mine.map((t) => photoTag(it, t))) : null);
+}
+function refreshCard(it) {
+  const old = cards.get(it.id);
+  if (!old || state.byId.get(it.id) !== it) return;
+  let fresh;
+  keepFocus(old, () => { fresh = card(it); old.replaceWith(fresh); return fresh; }, () => fresh.querySelector(".open"));
+}
+
+// ---------------------------------------------------------------- keyboard in the grid
+// Tab goes to one photo only; the arrows move between the photos.
+let current = 0;
+const setTab = (c, on) => c.querySelectorAll("button").forEach((b) => { b.tabIndex = on ? 0 : -1; });
+const cardAt = (i) => state.items[i] && cards.get(state.items[i].id);
+function makeCurrent(i) {
+  const old = cardAt(current), now = cardAt(i);
+  if (old && old !== now) setTab(old, false);
+  current = i;
+  if (now) setTab(now, true);
+}
+export function focusPhoto(i) {
+  if (columns) fill(blocks[Math.floor(i / (columns * ROWS))]);
+  const c = cardAt(i);
+  if (!c) return $("scroll").focus();
+  makeCurrent(i);
+  c.scrollIntoView({ block: "nearest" });
+  c.querySelector(".open").focus({ preventScroll: true });
+}
+$("grid").addEventListener("focusin", (e) => {
+  const it = state.byId.get(+e.target.closest(".card")?.dataset.id);
+  if (it && it.index !== current) makeCurrent(it.index);
+});
+$("grid").addEventListener("keydown", async (e) => {
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  const to = { ArrowRight: current + 1, ArrowLeft: current - 1, ArrowDown: current + columns, ArrowUp: current - columns, Home: 0, End: state.items.length - 1 }[e.key];
+  if (to != null) {
+    e.preventDefault();
+    if (to >= state.items.length && !state.done) await loadMore();
+    if (to >= 0 && to < state.items.length) focusPhoto(to);
+  } else if (e.key === " " && e.target.classList.contains("open")) { e.preventDefault(); toggleSelect(current, e.shiftKey); }
+});
+
+// ---------------------------------------------------------------- selected photos
+function toggleSelect(index, range) {
+  const it = state.items[index];
+  if (range && state.lastClicked != null) {
+    const [a, b] = [Math.min(state.lastClicked, index), Math.max(state.lastClicked, index)];
+    for (const x of state.items.slice(a, b + 1)) state.selected.set(x.id, x);
+  } else if (!state.selected.delete(it.id)) state.selected.set(it.id, it);
+  state.lastClicked = index;
+  syncSelection();
+}
+export function clearSelection() {
+  const inside = $("bulk").contains(document.activeElement);
+  state.selected.clear(); state.lastClicked = null; syncSelection();
+  if (inside) focusPhoto(current);
+}
+const selectedIds = () => [...state.selected.keys()];
+export function syncSelection() {
+  for (const [id, c] of cards) {
+    const on = state.selected.has(id);
+    if (c.classList.contains("sel") === on) continue;
+    c.classList.toggle("sel", on); c.querySelector(".check").setAttribute("aria-checked", on);
+  }
+  const n = state.selected.size;
+  $("grid").classList.toggle("selecting", n > 0 || !!state.suggest);
+  $("decide").hidden = !state.suggest || !state.items.length;
+  if (state.suggest) { $("bulk").hidden = true; return renderDecide(); }
+  $("bulk").hidden = !n;
+  if (!n) return;
+  $("selCount").textContent = plural(n, "избрана", "избрани");
+  const hidden = selectedIds().filter((id) => !state.byId.has(id));
+  $("selHidden").hidden = !hidden.length;
+  $("selHidden").replaceChildren(`${number(hidden.length)} извън този списък`, icon("x", "s"));
+  $("selHidden").title = "Избрани са при предишно търсене и действията важат и за тях. Клик ги маха от избора.";
+  $("selHidden").onclick = () => { hidden.forEach((id) => state.selected.delete(id)); syncSelection(); };
+  // the tags of the selected photos, with how many of them have each one
+  const count = new Map(), waiting = new Map();
+  const add = (m, t) => m.set(t, (m.get(t) || 0) + 1);
+  for (const it of state.selected.values()) { it.tags.forEach((t) => add(count, t)); it.auto.forEach((t) => add(waiting, t)); }
+  $("bulkConfirm").disabled = !waiting.size;
+  keepFocus($("bulkTags"), () => $("bulkTags").replaceChildren(...[...count].sort((a, b) => b[1] - a[1]).map(([t, k]) => {
+    const w = waiting.get(t);
+    return tag(t, { count: k, suggest: w === k,
+      ...(w && { onOk: () => changeTags("confirm", selectedIds(), [t]), okTitle: `Потвърди предложението на ${photos(w)}` }),
+      onRemove: () => changeTags("remove", selectedIds(), [t]), removeTitle: `Махни от ${photos(k)}` });
+  })), () => $("bulkTag"));
+}
+// Loads the photos that are not on the page yet, so that "all" means all.
+async function selectAll() {
+  const list = state.listId;
+  while (!state.done && !state.failed && state.listId === list) {
+    if (state.loading) { await new Promise((r) => setTimeout(r, 50)); continue; }
+    await loadMore(false, BIG_PAGE);
+  }
+  if (state.failed || state.listId !== list) return;  // failed, or another search began meanwhile
+  for (const it of state.items) state.selected.set(it.id, it);
+  syncSelection();
+}
+
+// ---------------------------------------------------------------- review by tag
+function answers() {
+  const open = state.items.filter((it) => it.auto.includes(state.suggest));
+  return [open.filter((it) => state.selected.has(it.id)), open.filter((it) => !state.selected.has(it.id))].map((l) => l.map((it) => it.id));
+}
+function renderDecide() {
+  const [yes, no] = answers();
+  $("decideTag").textContent = `Това ли е "${state.suggest}"?`;
+  $("decideOk").textContent = [yes.length && `Потвърди ${number(yes.length)}`, no.length && `${yes.length ? "отхвърли" : "Отхвърли"} ${number(no.length)}`].filter(Boolean).join(", ") || "Следващ таг";
+  $("decideOk").disabled = !state.done;
+}
+async function decide() {
+  const [yes, no] = answers(), name = state.suggest;
+  $("decideOk").disabled = true;
+  try {
+    if (yes.length || no.length) {
+      const data = await api("/api/tags/decide", { tags: [name], yes, no });
+      toast(`${name}: ${[yes.length && `${number(yes.length)} потвърдени`, no.length && `${number(no.length)} отхвърлени`].filter(Boolean).join(", ")}`,
+        { action: "Отмени", run: () => undo(data.undo) });
+      pollSoon(4500);
+    }
+    await loadTags();
+    await reviewTag(waitingTags().find((t) => t.name !== name)?.name || "");  // the next one with most suggestions
+    focusPhoto(0);
+  } catch (e) { fail(e); renderDecide(); }
+}
+
+const DONE = { add: "Добавено", remove: "Махнато", confirm: "Потвърдено", unconfirm: "Върнато за преглед" };
+export async function changeTags(action, ids, tags) {
+  if (!ids.length || (!tags.length && action !== "confirm")) return;
+  try {
+    const data = await api(`/api/tags/${action}`, { ids, tags });
+    applyTags(data.tags);
+    // one photo: only what disappears needs words, the rest is seen on the photo
+    if (ids.length > 1 || action === "remove") {
+      toast(`${DONE[action]}${tags.length ? `: ${tags.join(", ")}` : ""}${ids.length > 1 ? ` (${photos(ids.length)})` : ""}`, { action: "Отмени", run: () => undo(data.undo) });
+    }
+    return true;
+  } catch (e) { fail(e); }
+}
+// "photo", "document", or "auto" for the program to decide again
+export async function changeKind(ids, kind) {
+  if (!ids.length) return;
+  try {
+    const data = await api("/api/kind", { ids, kind });
+    applyKinds(data.kinds);
+    const what = { photo: "Вид снимка", document: "Вид документ", auto: "Видът ще се познае автоматично" }[kind];
+    toast(ids.length > 1 ? `${what} (${photos(ids.length)})` : what, { action: "Отмени", run: () => undo(data.undo) });
+  } catch (e) { fail(e); }
+}
+function applyKinds(kinds) {
+  for (const [id, k] of Object.entries(kinds)) {
+    state.touched.add(+id);
+    for (const it of new Set([state.byId.get(+id), state.selected.get(+id)])) if (it) Object.assign(it, k);
+  }
+  if (state.viewIndex >= 0) renderViewerKind();
+  loadTags().catch(() => {});
+  pollSoon(4500);
+}
+function applyTags(tags) {
+  for (const [id, t] of Object.entries(tags)) {
+    state.touched.add(+id);
+    for (const it of new Set([state.byId.get(+id), state.selected.get(+id)])) if (it) { Object.assign(it, t); refreshCard(it); }
+  }
+  syncSelection();
+  if (state.viewIndex >= 0) renderViewerTags();
+  loadTags().catch(() => {});
+  pollSoon(4500);  // learned tags follow about 3 s later
+}
+// Takes back the last change of tags; with a number, only if it is still the last one.
+export async function undo(id) {
+  try {
+    const r = await api("/api/undo", id == null ? {} : { id });
+    if (r.global) { await loadTags(); await refreshLoaded(); } else if (Object.keys(r.kinds).length) applyKinds(r.kinds); else applyTags(r.tags);
+    window.dispatchEvent(new Event("tags-changed"));
+    toast(`Отменено: ${r.label}`);
+  } catch (e) { fail(e); }
+}
+// turning changes only how the photo is shown; the file stays as it is
+export async function rotate(ids, degrees) {
+  if (!ids.length) return;
+  try {
+    const { rotation } = await api("/api/rotate", { ids, degrees });
+    for (const [id, r] of Object.entries(rotation)) {
+      for (const it of new Set([state.byId.get(+id), state.selected.get(+id)])) if (it) { it.rotation = r; refreshCard(it); }
+    }
+    if (state.viewIndex >= 0) renderViewer();
+    if (ids.length > 1) toast(`Завъртяни са ${photos(ids.length)}`);
+    pollSoon(2500);  // recognised again
+  } catch (e) { fail(e); }
+}
+export async function requestOcr(ids) {
+  try {
+    await api("/api/ocr/run", { ids });
+    toast(ids.length === 1 ? "Текстът се разпознава във фон" : `Текстът на ${photos(ids.length)} се разпознава във фон`, { ms: 3000 });
+    pollSoon(800);
+    return true;
+  } catch (e) { fail(e); }
+}
+// Update the tags of the photos already on the page, keeping their order and the scroll position.
+export async function refreshLoaded() {
+  if (!state.items.length) return reload();
+  const id = state.reqId, n = state.items.length;
+  let total = state.total;
+  for (let at = 0; at < n; at += BIG_PAGE) {
+    const p = query(); p.set("offset", at); p.set("limit", Math.min(BIG_PAGE, n - at));
+    const data = await api("/api/images?" + p);
+    if (id !== state.reqId) return;
+    total = data.total;
+    for (const f of data.items) {
+      const it = state.byId.get(f.id);
+      const same = it && ["tags", "auto", "info", "confirmed", "kind", "kind_by"].every((k) => JSON.stringify(it[k]) === JSON.stringify(f[k]));
+      if (!it || same) continue;
+      Object.assign(it, { tags: f.tags, auto: f.auto, info: f.info, confirmed: f.confirmed, kind: f.kind, kind_by: f.kind_by }); refreshCard(it);
+    }
+  }
+  if (total !== state.total) { state.total = total; renderCount(); }
+  syncSelection();
+  if (state.viewIndex >= 0) renderViewerTags();
+}
+
+// ---------------------------------------------------------------- tags at the side
+const terms = () => ($("q").value.toLowerCase().match(/-?(?:[^\s",]+:)?"[^"]+"|[^\s,]+/g) || []);
+export const needle = (name) => (/[\s,]/.test(name) ? `"${name}"` : name);
+export async function loadTags() {
+  const only = state.kind ? `?kind=${state.kind}` : "", asked = state.kind;
+  const [tags, counts, kinds] = await Promise.all([api("/api/tags" + only), api("/api/counts" + only), api("/api/kinds")]);
+  if (asked !== state.kind) return;  // another choice came meanwhile
+  state.tags = tags; state.counts = counts;
+  document.querySelectorAll("#kinds [data-n]").forEach((s) => { s.textContent = number(kinds[s.dataset.n]); });
+  document.querySelectorAll("#kinds button").forEach((b) => b.setAttribute("aria-pressed", b.dataset.kind === state.kind));
+  $("tagList").replaceChildren(...tags.map((t) => el("option", { value: t.name })));
+  renderTagList(); renderViews();
+}
+function searchTag(name, add) {
+  if (state.screen) showScreen("");
+  const now = terms(), n = needle(name), on = now.includes(n);
+  if (!add) { closeSide(); state.like = null; }
+  if (state.view === "untagged") { state.view = ""; renderViews(); }  // a tag cannot be found among photos without tags
+  search((on ? now.filter((t) => t !== n) : add ? [...now, n] : [n]).join(" "));
+}
+function renderTagList() {
+  const f = $("tagFilter").value.trim().toLowerCase(), now = terms();
+  const list = state.tags.filter((t) => !f || t.name.includes(f));
+  $("tagTotal").textContent = state.tags.length ? number(state.tags.length) : "";
+  keepFocus($("tags"), () => $("tags").replaceChildren(...(list.length ? list.map((t) => {
+    const on = now.includes(needle(t.name));
+    return el("li", {},
+      el("button", { type: "button", className: "item", "aria-pressed": String(on), "data-key": `tag:${t.name}`,
+        title: `${photos(t.count)}${t.auto ? `, ${number(t.auto)} за преглед` : ""}\nCtrl+клик добавя тага към търсенето`,
+        onclick: (ev) => searchTag(t.name, ev.shiftKey || ev.ctrlKey || ev.metaKey) },
+        el("span", { className: "grow" }, t.name), el("span", { className: "n" }, number(t.count))),
+      btn({ icon: on ? "x" : "plus", kind: "quiet more", small: true, "data-key": `more:${t.name}`,
+        title: on ? `Махни от търсенето: ${t.name}` : `Добави към търсенето: ${t.name}`, onclick: () => searchTag(t.name, true) }));
+  }) : [el("li", {}, el("p", { className: "muted small" }, state.tags.length ? "Няма такъв таг." : "Още няма тагове."))])));
+}
+
+// ---------------------------------------------------------------- the open folder at the side
+const statsText = (s) => `Нови ${s.added}, променени ${s.updated}, преместени ${s.moved}, изчезнали ${s.missing}`
+  + (Object.keys(s.skipped).length ? `, прескочени ${Object.values(s.skipped).reduce((a, b) => a + b, 0)}` : "");
+export async function loadRoots() {
+  const data = await api("/api/start");
+  if (otherFolder(data.open)) return;
+  const f = data.folders.find((r) => r.path === data.open);
+  state.folder = data.open;
+  $("version").textContent = `Версия ${data.version}`;
+  $("backupError").hidden = !data.backup_error;
+  $("backupError").replaceChildren(icon("triangle-alert"), el("div", {}, data.backup_error));
+  const skipped = Object.entries(data.skipped), n = skipped.reduce((sum, [, k]) => sum + k, 0);
+  $("skipped").hidden = !n;
+  $("skipped").replaceChildren(icon("image-off"), el("span", { className: "grow" }, "Прескочени файлове"), el("span", { className: "n" }, number(n)));
+  $("skipped").onclick = () => dialog({ title: "Прескочени файлове", body: [
+    el("p", {}, "В папката има файлове, които галерията не показва. Те остават на мястото си."),
+    el("ul", { className: "lines" }, skipped.map(([why, k]) => el("li", {}, el("span", { className: "a" }, why[0].toUpperCase() + why.slice(1)), el("span", { className: "c" }, number(k)))))] });
+  if (!f) return $("folder").replaceChildren();
+  const cut = f.path.lastIndexOf("/");
+  $("folder").title = f.path;
+  $("folder").replaceChildren(
+    el("div", { className: "grow" }, el("span", { className: "name" }, f.path.slice(cut + 1) || f.path), el("span", { className: "where" }, f.path.slice(0, cut) || "/")),
+    f.exists ? el("span", { className: "n" }, number(f.count)) : el("span", { className: "gone" }, "липсва"));
+}
+// Another window opened another folder, or the program was started again: this page is old.
+export function otherFolder(now) {
+  if (state.folder == null || now === state.folder) return false;
+  if (!textDirty()) location.replace("/");
+  return true;
+}
+// the start screen; "replace" keeps no history, and only a window without history may close itself
+const changeFolder = () => location.replace("/start");
+export async function refreshAll() { await loadRoots(); await loadTags(); await reload(); window.dispatchEvent(new Event("tags-changed")); }
+
+// ---------------------------------------------------------------- the side on small screens
+export function closeSide() {
+  if (!$("sidebar").classList.contains("show")) return;
+  $("sidebar").classList.remove("show"); $("shade").hidden = true; $("content").inert = false; $(state.screen ? "tmSide" : "sideOpen").focus();
+}
+$("sideOpen").onclick = $("tmSide").onclick = () => { $("sidebar").classList.add("show"); $("shade").hidden = false; $("content").inert = true; $("sideClose").focus(); };
+$("sideClose").onclick = closeSide;
+$("shade").onclick = closeSide;
+matchMedia("(min-width: 901px)").addEventListener("change", closeSide);
+
+// ---------------------------------------------------------------- wiring
+let typing;
+$("q").addEventListener("input", () => { clearTimeout(typing); $("qClear").hidden = !$("q").value; typing = setTimeout(reload, 250); });
+$("q").addEventListener("keydown", (e) => { if (e.key === "Enter") { clearTimeout(typing); reload(); } });
+$("qClear").onclick = () => { search(""); $("q").focus(); };
+$("sort").onchange = reload;
+$("tagFilter").oninput = renderTagList;
+$("views").addEventListener("click", (e) => { const b = e.target.closest("[data-view]"); if (b) setView(b.dataset.view); });
+$("kinds").addEventListener("click", (e) => { const b = e.target.closest("[data-kind]"); if (b) setKind(b.dataset.kind); });
+$("bulkKind").onchange = (e) => { const kind = e.target.value; e.target.value = ""; if (kind) changeKind(selectedIds(), kind); };
+$("changeFolder").onclick = changeFolder;
+$("rescan").onclick = () => busy($("rescan"), "", async () => {
+  const r = await api("/api/scan", {}); toast(statsText(r.stats), { ms: 4000 }); await refreshAll();
+});
+$("bulkForm").onsubmit = (e) => {
+  e.preventDefault();
+  const tags = splitTags($("bulkTag").value);
+  if (!tags.length) return $("bulkTag").focus();
+  changeTags("add", selectedIds(), tags).then((ok) => { if (ok) $("bulkTag").value = ""; });
+};
+$("bulkConfirm").onclick = () => changeTags("confirm", selectedIds(), []);
+$("bulkRot").onclick = () => rotate(selectedIds(), 90);
+$("bulkOcr").onclick = () => requestOcr(selectedIds());
+$("selAll").onclick = () => (state.done ? selectAll() : busy($("selAll"), "Избиране...", selectAll));
+$("selNone").onclick = clearSelection;
+$("likeStop").onclick = () => setView("");
+$("byTag").onchange = (e) => reviewTag(e.target.value);
+$("decideStop").onclick = () => { $("byTag").focus(); reviewTag(""); };
+$("decideOk").onclick = decide;
+$("startReview").onclick = () => openViewer(Math.max(0, state.items.findIndex((it) => it.auto.length)));

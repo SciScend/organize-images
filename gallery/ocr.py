@@ -118,38 +118,40 @@ def _scope_sql(settings: dict) -> tuple[str, list]:
         return "0", []
     if settings["ocr_scope"] == "all":
         return "1", []
-    # photos with one of the document tags, and the few tagged by hand: they are
+    # documents, photos with one of the document tags, and the few tagged by hand: they are
     # the examples that learning from text needs
     tags = db.split_tags(settings["ocr_tags"])
     by_tag = f"t.name IN ({','.join('?' * len(tags))})" if tags else "0"
     manual = "it.source = 'manual'" if settings["text_learn_enabled"] == "1" else "0"
     return (
-        f"i.id IN (SELECT it.image_id FROM image_tags it JOIN tags t ON t.id = it.tag_id "
-        f"WHERE {by_tag} OR {manual})",
+        f"(i.kind = 'document' OR i.id IN (SELECT it.image_id FROM image_tags it JOIN tags t ON t.id = it.tag_id "
+        f"WHERE {by_tag} OR {manual}))",
         tags,
     )
 
 
-def pending(conn: sqlite3.Connection, settings: dict | None = None, limit: int = -1) -> list[sqlite3.Row]:
+def pending(conn: sqlite3.Connection, settings: dict | None = None, limit: int = -1, folder: str = "") -> list[sqlite3.Row]:
     """Photos to read: in scope or requested by hand, and not read since they last changed.
     Photos whose text comes from a text file are never read again."""
     scope, params = _scope_sql(settings or db.get_settings(conn))
+    here, where = db.in_folder(folder)
     return conn.execute(
         "SELECT i.id, i.path, i.mtime, i.rotation FROM images i LEFT JOIN ocr o ON o.image_id = i.id "
-        f"WHERE i.missing = 0 AND o.file_mtime IS NULL AND (i.id IN (SELECT image_id FROM ocr_requests) "
+        f"WHERE i.missing = 0 AND {here} AND o.file_mtime IS NULL AND (i.id IN (SELECT image_id FROM ocr_requests) "
         f"OR (({scope}) AND (o.image_id IS NULL OR o.mtime != i.mtime))) "
         "ORDER BY i.id LIMIT ?",
-        [*params, limit],
+        [*where, *params, limit],
     ).fetchall()
 
 
-def count_pending(conn: sqlite3.Connection, settings: dict) -> int:
+def count_pending(conn: sqlite3.Connection, settings: dict, folder: str = "") -> int:
     scope, params = _scope_sql(settings)
+    here, where = db.in_folder(folder)
     return conn.execute(
         "SELECT COUNT(*) FROM images i LEFT JOIN ocr o ON o.image_id = i.id "
-        f"WHERE i.missing = 0 AND o.file_mtime IS NULL AND (i.id IN (SELECT image_id FROM ocr_requests) "
+        f"WHERE i.missing = 0 AND {here} AND o.file_mtime IS NULL AND (i.id IN (SELECT image_id FROM ocr_requests) "
         f"OR (({scope}) AND (o.image_id IS NULL OR o.mtime != i.mtime)))",
-        params,
+        [*where, *params],
     ).fetchone()[0]
 
 
@@ -159,10 +161,10 @@ def request(conn: sqlite3.Connection, image_ids: list[int]) -> None:
         conn.executemany("INSERT OR IGNORE INTO ocr_requests(image_id) VALUES (?)", [(int(i),) for i in image_ids])
 
 
-def status(conn: sqlite3.Connection, settings: dict | None = None) -> dict:
+def status(conn: sqlite3.Connection, settings: dict | None = None, folder: str = "") -> dict:
     ok, why = available()
     settings = settings or db.get_settings(conn)
-    n = count_pending(conn, settings)
+    n = count_pending(conn, settings, folder)
     return {
         "available": ok,
         "message": why,
@@ -194,6 +196,9 @@ def text_of(conn: sqlite3.Connection, image_id: int) -> dict:
 # folder mirrors the photo's full path: /a/b/IMG_1.jpg -> <texts>/a/b/IMG_1.md.
 # Such text wins: it is what search and the text tags use, and Tesseract never
 # reads that photo again.
+#
+# A model that read the document can leave tags there too, "tags: a, b" and
+# "tags_by: Opus-5.6". They are suggestions with the source 'file'.
 
 _FRONT = re.compile(r"\A---\n(.*?)\n---[ \t]*\n?", re.S)
 
@@ -237,6 +242,13 @@ def _set_front(raw_front: str, values: dict[str, str]) -> str:
     return "\n".join(lines)
 
 
+def with_front(raw: str, values: dict[str, str]) -> str:
+    """The same file with these keys changed or added above the text."""
+    raw = raw.replace("\r\n", "\n")
+    m = _FRONT.match(raw)
+    return f"---\n{_set_front(m[1] if m else '', values)}\n---\n" + (raw[m.end():] if m else "\n" + raw)
+
+
 def save_text(conn: sqlite3.Connection, image_id: int, text: str, reviewed: bool) -> dict:
     """Write the corrected text of a photo to its .md file and use it from now on."""
     img = db.get_image(conn, image_id)
@@ -248,9 +260,8 @@ def save_text(conn: sqlite3.Connection, image_id: int, text: str, reviewed: bool
     if reviewed:
         values["review"] = "false"
     if f.is_file():
-        raw = f.read_text("utf-8").replace("\r\n", "\n")
-        m = _FRONT.match(raw)
-        front = _set_front(m.group(1) if m else "", values)
+        m = _FRONT.match(f.read_text("utf-8").replace("\r\n", "\n"))
+        front = _set_front(m.group(1) if m else "", values)  # every other line stays, the tags too
     else:
         front = _set_front("", {"source": Path(img["path"]).name, "source_path": img["path"],
                                 "method": "manual", **values})
@@ -265,14 +276,15 @@ def save_text(conn: sqlite3.Connection, image_id: int, text: str, reviewed: bool
 def _load_file(conn: sqlite3.Connection, img, f: Path) -> bool:
     """Take the text of one .md file into the database, if it changed."""
     mtime = f.stat().st_mtime
-    row = conn.execute("SELECT file_mtime FROM ocr WHERE image_id = ?", (img["id"],)).fetchone()
-    if row and row[0] == mtime:
+    row = conn.execute("SELECT file_mtime, tags_by FROM ocr WHERE image_id = ?", (img["id"],)).fetchone()
+    if row and row[0] == mtime and row[1] is not None:
         return False
     meta, body = parse_md(f.read_text("utf-8"))
     with conn:
         conn.execute(
-            "INSERT OR REPLACE INTO ocr(image_id, mtime, text, norm, file_mtime, review) VALUES (?, ?, ?, ?, ?, ?)",
-            (img["id"], img["mtime"], body, normalize(body), mtime, meta.get("review", "").lower() == "true"),
+            "INSERT OR REPLACE INTO ocr(image_id, mtime, text, norm, file_mtime, review, tags, tags_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (img["id"], img["mtime"], body, normalize(body), mtime, meta.get("review", "").lower() == "true",
+             ", ".join(db.split_tags(meta.get("tags", ""))), meta.get("tags_by", "")),
         )
         conn.execute("DELETE FROM ocr_requests WHERE image_id = ?", (img["id"],))
     return True
@@ -298,13 +310,13 @@ def sync_files(conn: sqlite3.Connection) -> int:
     return changed + len(gone)
 
 
-def run_pending(conn, progress=None, stop: threading.Event | None = None) -> int:
+def run_pending(conn, progress=None, stop: threading.Event | None = None, folder: str = "") -> int:
     """Read all pending photos. Settings are re-checked as results come in, so
     switching OCR off stops the run. Returns how many were read."""
     done = 0
     with ThreadPoolExecutor(max_workers=WORKERS) as pool:
         # all photos are queued at once so that one slow page never idles the workers
-        while rows := pending(conn):
+        while rows := pending(conn, folder=folder):
             futures = {pool.submit(read_text, r["path"], r["rotation"]): r for r in rows}
             ready: list[tuple[sqlite3.Row, str]] = []
             for f in as_completed(futures):
@@ -314,7 +326,7 @@ def run_pending(conn, progress=None, stop: threading.Event | None = None) -> int
                 if len(ready) >= WORKERS * 2:
                     done += _save(conn, ready)
                     ready = []
-                    still = {r["id"] for r in pending(conn)}
+                    still = {r["id"] for r in pending(conn, folder=folder)}
                     if stop is not None and stop.is_set():
                         still = set()
                     for g, r in futures.items():
@@ -336,6 +348,26 @@ def _save(conn, results: list[tuple[sqlite3.Row, str]]) -> int:
         )
         conn.executemany("DELETE FROM ocr_requests WHERE image_id = ?", [(r["id"],) for r, _ in results])
     return len(results)
+
+
+# ---------------------------------------------------------------- tags in the text files
+
+def file_tags(conn: sqlite3.Connection) -> dict[tuple[int, str], tuple[None, str]]:
+    """The tags written in the .md files, under the names the user has given them since."""
+    alias = dict(conn.execute("SELECT name, tag FROM tag_alias").fetchall())
+    out = {}
+    for image_id, tags, by in conn.execute(
+        "SELECT o.image_id, o.tags, o.tags_by FROM ocr o JOIN images i ON i.id = o.image_id WHERE i.missing = 0 AND o.tags != ''"
+    ):
+        for tag in db.split_tags(tags):
+            if tag := alias.get(tag, tag):
+                out[(image_id, tag)] = (None, f"по текста, избран от {by}" if by else "от файла с текста")
+    return out
+
+
+def tagged_by_model(conn: sqlite3.Connection) -> set[int]:
+    """Documents whose tags a model chose after reading the text. It may have found none that fits."""
+    return {r[0] for r in conn.execute("SELECT image_id FROM ocr WHERE tags_by != ''")}
 
 
 # ---------------------------------------------------------------- rules: text -> tag
@@ -439,9 +471,11 @@ def learned_text_tags(conn: sqlite3.Connection, settings: dict | None = None) ->
     settings = settings or db.get_settings(conn)
     min_n = int(settings["learn_min_examples"])
     threshold = float(settings["text_learn_confidence"])
+    # ordinary photos have their own way of learning, see autotag.retag
+    documents = "AND NOT (i.kind = 'photo' AND i.kind_by != '') " if settings["by_kind_enabled"] == "1" else ""
     rows = conn.execute(
         "SELECT o.image_id, o.norm FROM ocr o JOIN images i ON i.id = o.image_id "
-        "WHERE i.missing = 0 AND o.norm != '' ORDER BY o.image_id"
+        f"WHERE i.missing = 0 AND o.norm != '' {documents}ORDER BY o.image_id"
     ).fetchall()
     if len(rows) < min_n + 1:
         return {}

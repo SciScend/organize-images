@@ -1,4 +1,4 @@
-"""Automatic tagging: image embeddings -> tags from three sources.
+"""Automatic tagging: image embeddings -> tags from five sources.
 
 1. Vocabulary: the model scores every photo against each description in the
    vocabulary ("бойлер" -> "a photo of an electric water heater ...").
@@ -7,15 +7,20 @@
 3. Folder names: "…/Вила 2023/IMG_1.jpg" gets the tag "вила 2023".
 4. Text (OCR, see ocr.py): a rule like "ЕВН -> ток", or a tag you put on a few
    documents by hand is suggested for documents with similar text.
+5. Read by a model: tags that Claude chose after reading the document, kept in
+   its .md file (see ocr.py). Such a document gets no tags from 1 and 2.
 
-Automatic tags are stored with source 'auto', 'folder' or 'text'. They are recomputed
-from scratch on every run, never override your own tags, and never come back on
+To the model all pages with text look alike, so documents get tags only from
+folder names and text, and photos do not learn from text (setting by_kind_enabled).
+
+Automatic tags are stored with source 'auto', 'folder', 'text' or 'file'. They are
+recomputed from scratch on every run, never override your own tags, and never come back on
 a photo you removed them from.
 """
 
 from __future__ import annotations
 
-import os
+import contextlib
 import re
 import sqlite3
 import threading
@@ -25,7 +30,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import db, ocr
+from . import db, kinds, ocr
 
 BATCH = 16
 
@@ -41,21 +46,22 @@ _LEADING_DATE = re.compile(r"^[\d._\-\s]+(?=\D)")
 
 # ---------------------------------------------------------------- embeddings
 
-def pending(conn: sqlite3.Connection, model_name: str) -> list[sqlite3.Row]:
+def pending(conn: sqlite3.Connection, model_name: str, folder: str = "") -> list[sqlite3.Row]:
+    here, params = db.in_folder(folder)
     return conn.execute(
         "SELECT i.id, i.path, i.mtime, i.rotation FROM images i "
         "LEFT JOIN embeddings e ON e.image_id = i.id "
-        "WHERE i.missing = 0 AND (e.image_id IS NULL OR e.model != ? OR e.mtime != i.mtime) "
+        f"WHERE i.missing = 0 AND {here} AND (e.image_id IS NULL OR e.model != ? OR e.mtime != i.mtime) "
         "ORDER BY i.id",
-        (model_name,),
+        (*params, model_name),
     ).fetchall()
 
 
-def embed_pending(conn, model, progress=None, stop: threading.Event | None = None) -> int:
+def embed_pending(conn, model, progress=None, stop: threading.Event | None = None, folder: str = "") -> int:
     """Compute embeddings for new or changed photos. Returns how many were done."""
     from .ai import to_blob
 
-    rows = pending(conn, model.name)
+    rows = pending(conn, model.name, folder)
     done = 0
     with ThreadPoolExecutor(max_workers=4) as pool:
         for start in range(0, len(rows), BATCH):
@@ -95,6 +101,18 @@ def load_embeddings(conn, model_name: str) -> tuple[np.ndarray, np.ndarray]:
         return np.zeros(0, dtype=np.int64), np.zeros((0, 0), dtype=np.float32)
     ids = np.array([r[0] for r in rows], dtype=np.int64)
     return ids, np.stack([from_blob(r[1]) for r in rows])
+
+
+def similar(conn, image_id: int, folder: str = "", kind: str = "", most: int = 60) -> list[int]:
+    """The photos that look most like this one, the nearest first. Empty when the model has not seen it."""
+    row = conn.execute("SELECT model FROM embeddings WHERE image_id = ? AND length(vec) > 0", (image_id,)).fetchone()
+    ids, X = load_embeddings(conn, row[0]) if row else ([], None)
+    if not len(ids) or image_id not in ids:
+        return []
+    here, params = db._shown(folder, kind)
+    near = X @ X[int(np.flatnonzero(ids == image_id)[0])]
+    near[~np.isin(ids, [r[0] for r in conn.execute(f"SELECT i.id FROM images i WHERE i.missing = 0 AND i.id != ? AND {here}", [image_id, *params])])] = -2
+    return [int(ids[k]) for k in np.argsort(-near, kind="stable")[:most] if near[k] > -2]
 
 
 # ---------------------------------------------------------------- tag sources
@@ -157,7 +175,8 @@ def learned_tags(conn, ids, X, settings) -> dict[tuple[int, str], float]:
 
 
 def folder_tag_names(path: str, roots: list[str]) -> list[str]:
-    root = max((r for r in roots if path.startswith(r.rstrip(os.sep) + os.sep)), key=len, default=None)
+    # the outermost one: opening a subfolder on its own must not take tags from its photos
+    root = min((r for r in roots if db.is_under(path, r)), key=len, default=None)
     if root is None:
         return []
     rel = Path(path).relative_to(root).parent.parts
@@ -174,10 +193,12 @@ def folder_tag_names(path: str, roots: list[str]) -> list[str]:
 
 def folder_tags(conn) -> dict[tuple[int, str], None]:
     roots = [r["path"] for r in db.roots(conn)]
+    alias = dict(conn.execute("SELECT name, tag FROM tag_alias").fetchall())  # renamed and deleted tags
     out = {}
     for image_id, path in conn.execute("SELECT id, path FROM images WHERE missing = 0"):
         for tag in folder_tag_names(path, roots):
-            out[(image_id, tag)] = None
+            if tag := alias.get(tag, tag):
+                out[(image_id, tag)] = None
     return out
 
 
@@ -185,8 +206,8 @@ Found = dict[tuple[int, str], tuple[float | None, str | None]]  # (image, tag) -
 
 
 # when two sources suggest the same tag for a photo, the earlier one is kept:
-# a rule or the text is the most specific reason, the model's guess the least
-PRIORITY = ("text", "folder", "auto")
+# who read the document knows best, then a rule or the text; a guess from the looks is the least
+PRIORITY = ("file", "text", "folder", "auto")
 
 
 def _replace(conn, source: str, pairs: Found) -> int:
@@ -212,11 +233,29 @@ def _replace(conn, source: str, pairs: Found) -> int:
     return len(pairs)
 
 
+def _note_split(conn, on: str) -> None:
+    """When the different rules for documents begin, count the suggestions that go away,
+    so that the page can tell."""
+    before = conn.execute("SELECT value FROM settings WHERE key = 'by_kind_was'").fetchone()
+    if before and before[0] == on or not conn.execute("SELECT 1 FROM images WHERE kind_by != '' LIMIT 1").fetchone():
+        return
+    n = conn.execute("SELECT COUNT(*) FROM image_tags it JOIN images i ON i.id = it.image_id "
+                     "WHERE it.source = 'auto' AND i.kind = 'document'").fetchone()[0] if on == "1" else 0
+    with conn:
+        conn.executemany("INSERT OR REPLACE INTO settings(key, value) VALUES (?, ?)", [("by_kind_was", on), ("by_kind_dropped", str(n))])
+
+
 def retag(conn, model=None) -> dict:
     """Recompute automatic tags. Without a model only folder tags are refreshed."""
     settings = db.get_settings(conn)
-    stats = {"folder": 0, "auto": 0, "text": 0}
+    stats = {"folder": 0, "auto": 0, "text": 0, "file": 0}
+    if model is not None:
+        _note_split(conn, settings["by_kind_enabled"])
     # in PRIORITY order, so that a stronger source takes over the tags of a weaker one
+    stats["file"] = _replace(conn, "file", ocr.file_tags(conn))
+    read = ocr.tagged_by_model(conn)
+    with conn:  # also without a model, when the suggestions from the looks are not computed again
+        conn.executemany("DELETE FROM image_tags WHERE source = 'auto' AND image_id = ?", [(i,) for i in read])
     text: Found = ocr.learned_text_tags(conn, settings) if settings["text_learn_enabled"] == "1" else {}
     text.update(ocr.text_tags(conn))  # a rule is certain, so it wins
     stats["text"] = _replace(conn, "text", text)
@@ -224,6 +263,10 @@ def retag(conn, model=None) -> dict:
     stats["folder"] = _replace(conn, "folder", {k: (None, "от името на папката") for k in folders})
     if model is not None:
         ids, X = load_embeddings(conn, model.name)
+        if settings["by_kind_enabled"] == "1" and len(ids):
+            documents = [r[0] for r in conn.execute("SELECT id FROM images WHERE kind = 'document'")]
+            keep = ~np.isin(ids, documents)
+            ids, X = ids[keep], X[keep]
         auto: Found = {}
         if settings["auto_enabled"] == "1":
             # SigLIP's probabilities are not calibrated, so no confidence is shown for them
@@ -231,14 +274,18 @@ def retag(conn, model=None) -> dict:
         if settings["learn_enabled"] == "1":
             for key, sim in learned_tags(conn, ids, X, settings).items():
                 auto[key] = (sim, "прилича на снимки, които сте тагнали така")
-        stats["auto"] = _replace(conn, "auto", auto)
+        # pages look alike, so how a document looks says nothing next to what is written in it
+        stats["auto"] = _replace(conn, "auto", {k: v for k, v in auto.items() if k[0] not in read})
     return stats
 
 
 # ---------------------------------------------------------------- background worker
 
 class AutoTagger:
-    """Runs embedding + retagging in a background thread, one job at a time."""
+    """Runs embedding + retagging in a background thread, one job at a time.
+
+    New photos are recognised and read only in the open folder. The tags are then
+    recomputed for all folders, from what is already known about them."""
 
     def __init__(self, db_path, cache_dir, model_name: str | None = None):
         from .ai import DEFAULT_MODEL, available
@@ -252,7 +299,11 @@ class AutoTagger:
         self._wake = threading.Event()
         self._full = False
         self._due = 0.0
+        self.folder = ""  # the open folder, "" is all of them
         self._stop = threading.Event()
+        self._interrupt = threading.Event()  # stop, or another folder was opened
+        self._working = False
+        self._turn = threading.Lock()  # held while working, and by whoever needs the worker to stand still
         self._thread = threading.Thread(target=self._loop, name="autotag", daemon=True)
 
     def start(self):
@@ -262,7 +313,20 @@ class AutoTagger:
 
     def stop(self):
         self._stop.set()
+        self._interrupt.set()
         self._wake.set()
+
+    @property
+    def busy(self) -> bool:
+        """True while there is work that closing the program would cut off."""
+        return self._thread.is_alive() and (self._working or self._wake.is_set())
+
+    def open_folder(self, folder: str):
+        """Work on this folder from now on. The rest of the old one waits until it is opened again."""
+        if folder != self.folder:
+            self.folder = folder
+            self._interrupt.set()
+        self.request(full=True)
 
     def request(self, full: bool = True, delay: float = 0.0):
         """full: embed new photos first; otherwise only recompute tags (after edits)."""
@@ -270,45 +334,76 @@ class AutoTagger:
         self._due = max(self._due, time.time() + delay)
         self._wake.set()
 
+    @contextlib.contextmanager
+    def paused(self, wait: float = 60):
+        """No work while this lasts. Afterwards everything is looked at again."""
+        self._interrupt.set()
+        if not self._turn.acquire(timeout=wait):
+            self.request(full=True)
+            raise ValueError("Снимките още се обработват. Опитайте пак след малко.")
+        try:
+            yield
+        finally:
+            self._turn.release()
+            self.request(full=True)
+
     def _set(self, **kw):
         self.status.update(kw, updated=time.time())
 
     def _loop(self):
-        from .ai import get_model
+        from .ai import DOWNLOAD_SIZE, NoModel, get_model
 
         while not self._stop.is_set():
             self._wake.wait()
             while time.time() < self._due and not self._stop.is_set():
                 time.sleep(0.2)
+            self._turn.acquire()
+            self._interrupt.clear()
             if self._stop.is_set():
+                self._turn.release()
                 return
+            self._working = True
             self._wake.clear()
             full, self._full = self._full, False
+            folder = self.folder
             conn = db.connect(self.db_path)
             try:
                 model = None
                 if db.get_settings(conn)["auto_enabled"] == "1":
                     if self.status["state"] in ("idle", "off", "disabled", "error"):
-                        self._set(state="loading", message="Зареждане на модела…")
-                    model = get_model(self.model_name, self.cache_dir)
+                        self._set(state="loading", done=0, total=0, message="Зареждане на модела...")
+                    model = get_model(self.model_name, self.cache_dir, lambda size: self._set(
+                        state="loading", done=size, total=DOWNLOAD_SIZE,
+                        message="Изтегляне на модела за разпознаване. Става само веднъж, после не трябва интернет."))
                     if full:
-                        self._set(state="embedding", done=0, total=len(pending(conn, model.name)),
+                        self._set(state="embedding", done=0, total=len(pending(conn, model.name, folder)),
                                   message="Разпознаване на снимките…")
-                        embed_pending(conn, model, lambda d, t: self._set(done=d, total=t), self._stop)
+                        embed_pending(conn, model, lambda d, t: self._set(done=d, total=t), self._interrupt, folder)
+                if self._interrupt.is_set():
+                    continue
                 ocr.sync_files(conn)  # .md files written by Claude or by hand come first
-                if ocr.available()[0] and ocr.pending(conn, limit=1):
-                    # after embedding: new photos may just have been tagged "документ"
-                    self._set(state="ocr", done=0, total=ocr.count_pending(conn, db.get_settings(conn)),
+                kinds.classify(conn, model)
+                if ocr.available()[0] and ocr.pending(conn, limit=1, folder=folder):
+                    # after embedding: only now it is known which new photos are documents
+                    self._set(state="ocr", done=0, total=ocr.count_pending(conn, db.get_settings(conn), folder),
                               message="Разпознаване на текста…")
-                    ocr.run_pending(conn, lambda d, t: self._set(done=d, total=t), self._stop)
+                    ocr.run_pending(conn, lambda d, t: self._set(done=d, total=t), self._interrupt, folder)
+                    if self._interrupt.is_set():
+                        continue
+                    kinds.classify(conn, model)  # the new text decides the ones the model was not sure about
                 self._set(state="tagging", message="Поставяне на тагове…")
                 stats = retag(conn, model)
                 if model is None:
                     self._set(state="disabled", message="Разпознаването на снимките е изключено")
                 else:
                     self._set(state="ready", message=f"Готово: {stats['auto']} автоматични тага"
-                              + (f", {stats['text']} по текста" if stats["text"] else ""))
+                              + (f", {stats['text']} по текста" if stats["text"] else "")
+                              + (f", {n} от прочетени документи" if (n := stats["file"]) else ""))
+            except NoModel as e:
+                self._set(state="error", message=str(e))
             except Exception as e:  # keep the server alive; show the error in the UI
                 self._set(state="error", message=f"Грешка при автоматичното тагване: {e}")
             finally:
                 conn.close()
+                self._working = False
+                self._turn.release()

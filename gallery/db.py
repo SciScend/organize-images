@@ -2,15 +2,24 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
+import shutil
 import sqlite3
+import threading
 from datetime import datetime
 from pathlib import Path
 
 from PIL import Image, UnidentifiedImageError
 
+VERSION = 2  # of the schema, kept in PRAGMA user_version; 0 is every database before it was counted
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".tif", ".tiff"}
+# files the user may miss in the gallery: a scan counts them, so that they do not just vanish
+OTHER_EXTS = {**dict.fromkeys((".heic", ".heif", ".avif", ".jxl", ".dng", ".cr2", ".cr3", ".nef", ".arw", ".raw"), "формат, който още не се чете"),
+              **dict.fromkeys((".mp4", ".mov", ".avi", ".mkv", ".webm", ".3gp", ".m4v", ".mts"), "видео"),
+              ".pdf": "PDF"}
+BROKEN = "повреден файл"
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS roots (
@@ -27,8 +36,11 @@ CREATE TABLE IF NOT EXISTS images (
     height  INTEGER,
     taken   TEXT,
     missing INTEGER NOT NULL DEFAULT 0,
-    rotation INTEGER NOT NULL DEFAULT 0  -- degrees clockwise, set by the user; the file is not changed
+    rotation INTEGER NOT NULL DEFAULT 0,  -- degrees clockwise, set by the user; the file is not changed
+    kind    TEXT NOT NULL DEFAULT 'photo',   -- 'photo' or 'document', see kinds.py
+    kind_by TEXT NOT NULL DEFAULT ''         -- 'manual': set by the user, never changed automatically
 );
+CREATE INDEX IF NOT EXISTS idx_images_size ON images(size);  -- a scan looks for moved files by size
 CREATE TABLE IF NOT EXISTS tags (
     id   INTEGER PRIMARY KEY,
     name TEXT UNIQUE NOT NULL
@@ -64,7 +76,9 @@ CREATE TABLE IF NOT EXISTS ocr (
     text     TEXT NOT NULL,
     norm     TEXT NOT NULL,
     file_mtime REAL,  -- set when the text comes from a .md file (see ocr.py), which Tesseract never overwrites
-    review   INTEGER NOT NULL DEFAULT 0  -- the .md file asks for its text to be checked by hand
+    review   INTEGER NOT NULL DEFAULT 0,  -- the .md file asks for its text to be checked by hand
+    tags     TEXT NOT NULL DEFAULT '',  -- tags chosen by who read the text, from the .md file
+    tags_by  TEXT  -- the model that chose them; NULL when the file has not been asked for tags yet
 );
 -- photos the user asked to read, whatever the OCR settings
 CREATE TABLE IF NOT EXISTS ocr_requests (
@@ -76,6 +90,11 @@ CREATE TABLE IF NOT EXISTS text_rules (
     words TEXT NOT NULL,
     tag   TEXT NOT NULL
 );
+-- names (of folders and in .md files) that give another tag, after the user renamed it; '' gives none, after a delete
+CREATE TABLE IF NOT EXISTS tag_alias (
+    name TEXT PRIMARY KEY,
+    tag  TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -85,14 +104,14 @@ CREATE TABLE IF NOT EXISTS settings (
 # source of a tag on a photo: 'manual' (set or confirmed by the user),
 # 'auto' (recognised by the model or learned from the user's tags), 'folder',
 # 'text' (a rule matched the text read from the photo, or the text is like that
-# of photos you tagged). For automatic tags, score is the confidence shown to
+# of photos you tagged), 'file' (chosen by a model that read the document and
+# written in its .md file). For automatic tags, score is the confidence shown to
 # the user (0..1, NULL when there is none) and note says where the tag came from.
 # A confirmed automatic tag becomes 'manual' and keeps its old source in `was`,
 # so that it can be turned back into a suggestion.
-AUTO_SOURCES = ("auto", "folder", "text")
+AUTO_SOURCES = ("auto", "folder", "text", "file")
 
-# Common Bulgarian endings (articles, plurals) stripped when matching file paths,
-# so that "вилата" also finds a folder called "Вила".
+# Common Bulgarian endings (articles, plurals): "вилата" is a form of "вила".
 _BG_ENDINGS = ("ите", "ата", "ята", "ото", "ето", "ът", "ят", "та", "то", "те", "и", "а", "я", "е", "о")
 
 
@@ -103,39 +122,80 @@ def connect(db_path: str | os.PathLike) -> sqlite3.Connection:
     conn.execute("PRAGMA journal_mode = WAL")
     # SQLite's LOWER() only folds ASCII; Python folds Cyrillic too.
     conn.create_function("pylower", 1, lambda s: s.lower() if s is not None else None, deterministic=True)
-    conn.executescript(SCHEMA)
-    _migrate(conn)
+    upgrade(conn, db_path)
     return conn
 
 
+_upgrade_lock = threading.Lock()
+
+
+def _version(conn: sqlite3.Connection) -> int:
+    return conn.execute("PRAGMA user_version").fetchone()[0]
+
+
+def upgrade(conn: sqlite3.Connection, db_path: str | os.PathLike, copy: bool = True) -> None:
+    """Bring the database to the present schema. An existing one is copied first, and
+    when the copy cannot be made, nothing is changed. All steps are one transaction."""
+    if _version(conn) >= VERSION:
+        return
+    with _upgrade_lock:
+        if _version(conn) >= VERSION:
+            return
+        if copy and conn.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone():
+            from . import backup
+
+            backup.before_update(conn, db_path)
+        try:
+            conn.executescript("BEGIN IMMEDIATE;" + SCHEMA)
+            if _version(conn) < VERSION:  # another copy of the program may have been faster
+                _migrate(conn)
+                conn.execute(f"PRAGMA user_version = {VERSION}")
+            conn.commit()
+        except BaseException:
+            conn.rollback()
+            raise
+
+
 def _migrate(conn: sqlite3.Connection) -> None:
+    """Steps from any older schema. They only add, and running them again changes nothing."""
     cols = {r[1] for r in conn.execute("PRAGMA table_info(image_tags)")}
     if "source" not in cols:
-        with conn:
-            conn.execute("ALTER TABLE image_tags ADD COLUMN source TEXT NOT NULL DEFAULT 'manual'")
-            conn.execute("ALTER TABLE image_tags ADD COLUMN score REAL")
+        conn.execute("ALTER TABLE image_tags ADD COLUMN source TEXT NOT NULL DEFAULT 'manual'")
+        conn.execute("ALTER TABLE image_tags ADD COLUMN score REAL")
     if "note" not in cols:
-        with conn:
-            conn.execute("ALTER TABLE image_tags ADD COLUMN note TEXT")
-            # score used to hold the model's raw probability; it is now a confidence
-            # shown to the user, and the next run fills it in again
-            conn.execute("UPDATE image_tags SET score = NULL WHERE source != 'manual'")
+        conn.execute("ALTER TABLE image_tags ADD COLUMN note TEXT")
+        # score used to hold the model's raw probability; it is now a confidence
+        # shown to the user, and the next run fills it in again
+        conn.execute("UPDATE image_tags SET score = NULL WHERE source != 'manual'")
     if "was" not in cols:
-        with conn:
-            conn.execute("ALTER TABLE image_tags ADD COLUMN was TEXT")
-    if "rotation" not in {r[1] for r in conn.execute("PRAGMA table_info(images)")}:
-        with conn:
-            conn.execute("ALTER TABLE images ADD COLUMN rotation INTEGER NOT NULL DEFAULT 0")
-    if "file_mtime" not in {r[1] for r in conn.execute("PRAGMA table_info(ocr)")}:
-        with conn:
-            conn.execute("ALTER TABLE ocr ADD COLUMN file_mtime REAL")
-            conn.execute("ALTER TABLE ocr ADD COLUMN review INTEGER NOT NULL DEFAULT 0")
+        conn.execute("ALTER TABLE image_tags ADD COLUMN was TEXT")
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(images)")}
+    if "rotation" not in cols:
+        conn.execute("ALTER TABLE images ADD COLUMN rotation INTEGER NOT NULL DEFAULT 0")
+    if "kind" not in cols:
+        conn.execute("ALTER TABLE images ADD COLUMN kind TEXT NOT NULL DEFAULT 'photo'")
+        conn.execute("ALTER TABLE images ADD COLUMN kind_by TEXT NOT NULL DEFAULT ''")
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(ocr)")}
+    if "file_mtime" not in cols:
+        conn.execute("ALTER TABLE ocr ADD COLUMN file_mtime REAL")
+        conn.execute("ALTER TABLE ocr ADD COLUMN review INTEGER NOT NULL DEFAULT 0")
+    if "tags_by" not in cols:
+        conn.execute("ALTER TABLE ocr ADD COLUMN tags TEXT NOT NULL DEFAULT ''")
+        conn.execute("ALTER TABLE ocr ADD COLUMN tags_by TEXT")
     if not conn.execute("SELECT 1 FROM settings WHERE key = 'vocab_seeded'").fetchone():
         from .vocabulary import DEFAULT_VOCAB
 
-        with conn:
-            conn.executemany("INSERT OR IGNORE INTO vocab(tag, prompt) VALUES (?, ?)", DEFAULT_VOCAB)
-            conn.execute("INSERT INTO settings VALUES ('vocab_seeded', '1')")
+        conn.executemany("INSERT OR IGNORE INTO vocab(tag, prompt) VALUES (?, ?)", DEFAULT_VOCAB)
+        conn.execute("INSERT INTO settings VALUES ('vocab_seeded', '1')")
+    for i, name in conn.execute("SELECT id, name FROM images WHERE taken IS NULL").fetchall():
+        if taken := date_from_name(name):
+            conn.execute("UPDATE images SET taken = ? WHERE id = ?", (taken, i))
+    # tags written with quotes could not be found by a search; they join the ones without
+    names = {r[0] for r in conn.execute("SELECT name FROM tags UNION SELECT tag FROM vocab UNION SELECT tag FROM text_rules")}
+    for name in sorted(names):
+        clean = normalize_tag(name)
+        if clean and clean != name:
+            _rename(conn, name, clean)
 
 
 # ---------------------------------------------------------------- settings
@@ -148,11 +208,13 @@ DEFAULT_SETTINGS = {
     "learn_min_examples": "3",
     "learn_similarity": "0.85",  # cosine similarity to the nearest photo you tagged
     "folder_enabled": "1",
+    "by_kind_enabled": "1",      # documents learn from text only, photos from their looks only
     "ocr_enabled": "0",          # reading text is slower, so the user switches it on
     "ocr_scope": "tags",         # 'tags': only photos with one of ocr_tags; 'all'
     "ocr_tags": "документ, фактура, скрийншот",
     "text_learn_enabled": "1",
     "text_learn_confidence": "0.5",  # 1.0 = as close to the examples as they are to each other
+    "opus_enabled": "0",         # "Провери с Opus" sends a photo and its text out of this computer
     "texts_dir": "",             # folder of the .md text files; "" = texts/ next to the database
 }
 
@@ -163,11 +225,43 @@ def get_settings(conn: sqlite3.Connection) -> dict[str, str]:
     return out
 
 
+def _check_setting(key: str, value: str) -> bool:
+    try:
+        if key in ("vocab_threshold", "learn_similarity", "text_learn_confidence"):
+            return 0 <= float(value) <= 1
+        if key in ("max_auto_tags", "learn_min_examples"):
+            return 1 <= int(value) <= 100
+    except ValueError:
+        return False
+    if key.endswith("_enabled"):
+        return value in ("0", "1")
+    if key == "ocr_scope":
+        return value in ("tags", "all")
+    if key == "texts_dir":
+        return not value.strip() or Path(value.strip()).expanduser().is_absolute()
+    return True
+
+
 def set_settings(conn: sqlite3.Connection, values: dict) -> None:
+    """Raises ValueError and keeps all old values when one of the new ones cannot be used."""
+    for k, v in values.items():
+        if k in DEFAULT_SETTINGS and not _check_setting(k, str(v)):
+            raise ValueError("Напишете целия път до папката за текстовете" if k == "texts_dir" else f"Невалидна стойност на настройката {k}")
     with conn:
         for k, v in values.items():
             if k in DEFAULT_SETTINGS:
                 conn.execute("INSERT OR REPLACE INTO settings(key, value) VALUES (?, ?)", (k, str(v)))
+
+
+def last_folder(conn: sqlite3.Connection) -> str:
+    """The folder that was open last, "" when there is none yet."""
+    row = conn.execute("SELECT value FROM settings WHERE key = 'last_folder'").fetchone()
+    return row[0] if row else ""
+
+
+def set_last_folder(conn: sqlite3.Connection, path: str) -> None:
+    with conn:
+        conn.execute("INSERT OR REPLACE INTO settings(key, value) VALUES ('last_folder', ?)", (path,))
 
 
 # ---------------------------------------------------------------- vocabulary
@@ -196,9 +290,12 @@ def delete_vocab(conn: sqlite3.Connection, tag: str) -> None:
 # ---------------------------------------------------------------- tags
 
 def normalize_tag(raw: str) -> str:
-    """Lowercase, trim, collapse spaces, drop a leading '#'."""
-    tag = " ".join(raw.strip().lstrip("#").split()).lower()
-    return tag.strip(",;")
+    """Lowercase, trim, collapse spaces, drop a leading '#' and quotes. A straight quote
+    marks a phrase in the search, so a tag that keeps one could not be found."""
+    tag = " ".join(raw.replace('"', " ").lower().split()).lstrip("#").strip(" ,;")
+    if m := re.fullmatch("[\u201e\u201c\u00ab]([^\u201e\u201c\u201d\u00ab\u00bb]*)[\u201c\u201d\u00bb]", tag):
+        tag = m[1].strip(" ,;")
+    return tag
 
 
 def split_tags(text: str) -> list[str]:
@@ -228,6 +325,7 @@ def add_tags(conn: sqlite3.Connection, image_ids: list[int], tags: list[str]) ->
                 rows,
             )
             conn.executemany("DELETE FROM rejected WHERE image_id = ? AND tag_id = ?", rows)
+            conn.execute("DELETE FROM tag_alias WHERE name = ? AND tag = ''", (tag,))  # a deleted tag is wanted again
 
 
 def confirm_auto(conn: sqlite3.Connection, image_ids: list[int], tags: list[str] | None = None) -> None:
@@ -266,37 +364,118 @@ def remove_tags(conn: sqlite3.Connection, image_ids: list[int], tags: list[str])
 
 def rename_tag(conn: sqlite3.Connection, old: str, new: str) -> None:
     """Rename a tag; if the new name already exists, the two are merged."""
-    old, new = normalize_tag(old), normalize_tag(new)
-    if not old or not new or old == new:
-        return
+    merge_tags(conn, [" ".join(old.split()).lower()], new)
+
+
+def merge_tags(conn: sqlite3.Connection, names: list[str], into: str) -> None:
+    """All these tags become one, which may be one of them, another tag or a new name."""
+    into = normalize_tag(into)
     with conn:
-        row = conn.execute("SELECT id FROM tags WHERE name = ?", (old,)).fetchone()
-        if not row:
-            return
+        for old in names:
+            if old and into and old != into:
+                _rename(conn, old, into)
+
+
+def _rename(conn: sqlite3.Connection, old: str, new: str) -> None:
+    """Also in the vocabulary, the rules, the names of folders and the .md files, or the old tag would come back."""
+    row = conn.execute("SELECT id FROM tags WHERE name = ?", (old,)).fetchone()
+    if row:
         new_id = _tag_id(conn, new)
         conn.execute(
             "INSERT INTO image_tags(image_id, tag_id, source, score, note, was) "
             "SELECT image_id, ?, source, score, note, was FROM image_tags WHERE tag_id = ? "
-            "ON CONFLICT(image_id, tag_id) DO UPDATE SET source = "
-            "CASE WHEN excluded.source = 'manual' THEN 'manual' ELSE image_tags.source END",
+            "ON CONFLICT(image_id, tag_id) DO UPDATE SET source = 'manual', score = NULL, note = NULL, was = excluded.was "
+            "WHERE excluded.source = 'manual' AND image_tags.source != 'manual'",
             (new_id, row[0]),
         )
         conn.execute(
             "INSERT OR IGNORE INTO rejected(image_id, tag_id) SELECT image_id, ? FROM rejected WHERE tag_id = ?",
             (new_id, row[0]),
         )
+        # of two merged tags one may be on the photo and the other removed from it: the photo keeps the tag
+        conn.execute("DELETE FROM rejected WHERE tag_id = ? AND image_id IN "
+                     "(SELECT image_id FROM image_tags WHERE tag_id = ? AND source = 'manual')", (new_id, new_id))
         conn.execute("DELETE FROM tags WHERE id = ?", (row[0],))
-        if conn.execute("SELECT 1 FROM vocab WHERE tag = ?", (old,)).fetchone():
-            conn.execute("INSERT OR IGNORE INTO vocab(tag, prompt, enabled) SELECT ?, prompt, enabled FROM vocab WHERE tag = ?", (new, old))
-            conn.execute("DELETE FROM vocab WHERE tag = ?", (old,))
+    conn.execute("INSERT OR IGNORE INTO vocab(tag, prompt, enabled) SELECT ?, prompt, enabled FROM vocab WHERE tag = ?", (new, old))
+    conn.execute("DELETE FROM vocab WHERE tag = ?", (old,))
+    conn.execute("UPDATE text_rules SET tag = ? WHERE tag = ?", (new, old))
+    conn.execute("UPDATE tag_alias SET tag = ? WHERE tag = ?", (new, old))
+    conn.execute("DELETE FROM tag_alias WHERE name = ?", (new,))
+    if (name := normalize_tag(old)) != new:
+        conn.execute("INSERT OR REPLACE INTO tag_alias(name, tag) VALUES (?, ?)", (name, new))
 
 
-def tag_counts(conn: sqlite3.Connection) -> list[dict]:
+def delete_tag(conn: sqlite3.Connection, name: str) -> int:
+    return delete_tags(conn, [name])
+
+
+def delete_tags(conn: sqlite3.Connection, names: list[str]) -> int:
+    """Take these tags off all photos. They are not suggested again: their rules go, their words in
+    the vocabulary are switched off, and a folder or a .md file with such a name gives no tag."""
+    n = 0
+    with conn:
+        for name in (" ".join(name.split()).lower() for name in names):
+            row = conn.execute("SELECT id FROM tags WHERE name = ?", (name,)).fetchone()
+            if not row:
+                continue
+            conn.execute("INSERT OR IGNORE INTO rejected(image_id, tag_id) SELECT image_id, tag_id FROM image_tags WHERE tag_id = ?", (row[0],))
+            n += conn.execute("DELETE FROM image_tags WHERE tag_id = ?", (row[0],)).rowcount
+            conn.execute("UPDATE vocab SET enabled = 0 WHERE tag = ?", (name,))
+            conn.execute("DELETE FROM text_rules WHERE tag = ?", (name,))
+            conn.execute("UPDATE tag_alias SET tag = '' WHERE tag = ?", (name,))
+            conn.execute("INSERT OR REPLACE INTO tag_alias(name, tag) VALUES (?, '')", (normalize_tag(name),))
+    return n
+
+
+_NEWEST = "COALESCE(i.taken, datetime(i.mtime, 'unixepoch')) DESC, i.path"
+
+
+def all_tags(conn: sqlite3.Connection, thumbs: int = 4) -> list[dict]:
+    """Every tag that is on a photo in any folder, for putting the tags in order. `gone` of its photos
+    are not there now. `new`: Opus made it up and the user has not used the name yet. `thumbs` are the
+    first few photos, the ones that wait for an answer before the others."""
+    out = {r[0]: {"name": r[1], "count": r[2], "auto": r[3], "gone": r[4], "rules": r[5], "vocab": bool(r[6]), "new": bool(r[7]), "thumbs": []}
+           for r in conn.execute(
+        "SELECT t.id, t.name, COUNT(*), SUM(it.source != 'manual'), SUM(i.missing), "
+        "(SELECT COUNT(*) FROM text_rules WHERE tag = t.name), (SELECT COUNT(*) FROM vocab WHERE tag = t.name AND enabled = 1), "
+        "SUM(it.source != 'file') = 0 AND MAX(it.image_id IN (SELECT image_id FROM ocr WHERE tags_by LIKE 'opus%')) "
+        "AND t.name NOT IN (SELECT tag FROM vocab UNION SELECT tag FROM text_rules UNION SELECT tag FROM tag_alias) "
+        "FROM tags t JOIN image_tags it ON it.tag_id = t.id JOIN images i ON i.id = it.image_id "
+        "GROUP BY t.id ORDER BY t.name")}
+    for r in conn.execute(
+        "SELECT tag_id, id, mtime, rotation FROM (SELECT it.tag_id, i.id, i.mtime, i.rotation, "
+        f"ROW_NUMBER() OVER (PARTITION BY it.tag_id ORDER BY it.source = 'manual', {_NEWEST}) AS n "
+        "FROM image_tags it JOIN images i ON i.id = it.image_id WHERE i.missing = 0) WHERE n <= ? ORDER BY tag_id, n", (thumbs,)):
+        out[r[0]]["thumbs"].append({"id": r[1], "v": int(r[2]), "rotation": r[3]})
+    return list(out.values())
+
+
+def tag_photos(conn: sqlite3.Connection, name: str) -> list[dict]:
+    """Every photo with this tag, in any folder, and why it has it. The suggestions come first."""
+    return [{"id": r["id"], "name": r["name"], "path": r["path"], "width": r["width"], "height": r["height"],
+             "rotation": r["rotation"], "v": int(r["mtime"]), "auto": r["source"] != "manual", "confirmed": r["was"] is not None,
+             "info": {"source": r["was"] or r["source"], "score": r["score"], "note": r["note"]}}
+            for r in conn.execute(
+        "SELECT i.id, i.name, i.path, i.width, i.height, i.rotation, i.mtime, it.source, it.score, it.note, it.was FROM image_tags it "
+        "JOIN tags t ON t.id = it.tag_id JOIN images i ON i.id = it.image_id "
+        f"WHERE t.name = ? AND i.missing = 0 ORDER BY it.source = 'manual', {_NEWEST}", (name,))]
+
+
+def affected(conn: sqlite3.Connection, names: list[str]) -> dict[str, int]:
+    """How many photos have any of these tags, and on how many of them one is set or confirmed by the user."""
+    return dict(conn.execute(
+        "SELECT COUNT(DISTINCT it.image_id) AS photos, COUNT(DISTINCT CASE it.source WHEN 'manual' THEN it.image_id END) AS manual "
+        "FROM image_tags it JOIN tags t ON t.id = it.tag_id WHERE t.name IN (SELECT value FROM json_each(?))", (json.dumps(names),)).fetchone())
+
+
+def tag_counts(conn: sqlite3.Connection, folder: str = "", kind: str = "") -> list[dict]:
+    here, params = _shown(folder, kind)
     rows = conn.execute(
         "SELECT t.name, COUNT(*) AS n, SUM(it.source != 'manual') AS auto FROM tags t "
         "JOIN image_tags it ON it.tag_id = t.id "
-        "JOIN images i ON i.id = it.image_id AND i.missing = 0 "
-        "GROUP BY t.id ORDER BY n DESC, t.name"
+        f"JOIN images i ON i.id = it.image_id AND i.missing = 0 AND {here} "
+        "GROUP BY t.id ORDER BY n DESC, t.name",
+        params,
     ).fetchall()
     return [{"name": r["name"], "count": r["n"], "auto": r["auto"]} for r in rows]
 
@@ -324,15 +503,19 @@ def tags_for(conn: sqlite3.Connection, image_ids: list[int]) -> dict[int, dict]:
 
 # ---------------------------------------------------------------- search
 
-def parse_query(q: str) -> tuple[list[str], list[str]]:
-    """Return (include, exclude) terms. Supports "quoted phrases" and -negation."""
+FIELDS = ("таг", "папка", "година")
+
+
+def parse_query(q: str) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
+    """Return (include, exclude), each a list of (field, term). The field is '' for a plain term.
+    Supports "quoted phrases", -negation and таг:, папка:, година: before a term."""
     include, exclude = [], []
-    for m in re.finditer(r'(-?)"([^"]+)"|(-?)([^\s,]+)', q):
-        neg = m.group(1) or m.group(3)
-        term = normalize_tag(m.group(2) or m.group(4) or "")
+    fields = "|".join(FIELDS)
+    for m in re.finditer(rf'(-?)(?:({fields}):)?(?:"([^"]+)"|([^\s,]+))', q, re.I):
+        term = normalize_tag(m.group(3) or m.group(4) or "")
         if not term or term == "-":
             continue
-        (exclude if neg else include).append(term)
+        (exclude if m.group(1) else include).append(((m.group(2) or "").lower(), term))
     return include, exclude
 
 
@@ -343,21 +526,47 @@ def _stem(term: str) -> str:
     return term
 
 
-def term_matches_tag(term: str, tag: str) -> bool:
-    """Prefix match per word, tolerant to short Bulgarian endings.
+# what may follow the stem of a searched word: "вилата" also finds "вили" and "вилите", but not "вилица"
+_WORD_ENDINGS = "|".join((*_BG_ENDINGS, "овете", "ове", "ият", "ия", "s"))
+_LETTER = r"[^\W\d_]"
+_LONG = 6  # letters of a stem that is hardly ever a part of an unrelated word
 
-    "бойл" -> "бойлер", "вилата" -> "вила", "къща" -> "стара къща".
-    """
-    if tag.startswith(term):
-        return True
-    for word in [tag, *re.split(r"[\s\-_/]+", tag)]:
-        if not word:
-            continue
-        if word.startswith(term):
-            return True
-        if len(word) >= 3 and term.startswith(word) and len(term) - len(word) <= 3:
-            return True
-    return False
+
+def _search_stem(term: str) -> tuple[str, bool]:
+    """(stem, whether к and ц change places in it: "данък", "данъци")"""
+    stem = term
+    for end in ("овете", "ове", "s", *_BG_ENDINGS):
+        if term.endswith(end) and len(term) - len(end) >= 3:
+            stem = term[: -len(end)]
+            break
+    # not "улици" and "улика"
+    soft = len(stem) >= 4 and (stem.endswith("к") or stem.endswith("ц") and term.endswith(("и", "ите")))
+    return stem, soft and (stem[-2] != "и" or stem[-3] == "н")
+
+
+def term_pattern(term: str, letter: str = _LETTER) -> str:
+    """A regular expression for a searched term: at the start of a word, tolerant to Bulgarian endings.
+
+    "бойл" -> "бойлер", "вилата" -> "вила", "къща" -> "стара къща", "ток" -> "токът" but not "поток".
+    A term that begins with a digit or a sign is found anywhere, as in file names. A long one is too:
+    "снабдяване" -> "водоснабдяване".
+    letter: how the reader of the expression writes "any letter"; the page needs its own."""
+    def literal(text: str) -> str:
+        return r"\s+".join(re.sub(r"[\^$\\.*+?()\[\]{}|/]", r"\\\g<0>", part) for part in text.split())
+
+    if not re.match(_LETTER, term):
+        return literal(term)
+    stem, soft = _search_stem(term)
+    forms = [literal(term), f"{literal(stem)}(?:{_WORD_ENDINGS})?(?!{letter})"]
+    if soft:
+        other = f"к(?:{_WORD_ENDINGS})?" if stem[-1] == "ц" else "ци(?:те)?"
+        forms.append(f"{literal(stem[:-1])}{other}(?!{letter})")
+    start = "" if len(stem) >= _LONG else f"(?<!{letter})"
+    return f"{start}(?:{'|'.join(forms)})"
+
+
+def term_matches_tag(term: str, tag: str) -> bool:
+    return re.search(term_pattern(term), tag) is not None
 
 
 def search(
@@ -369,33 +578,56 @@ def search(
     sort: str = "newest",
     offset: int = 0,
     limit: int = 200,
+    folder: str = "",
+    kind: str = "",
+    suggest: str = "",
+    among: list[int] | None = None,
 ) -> dict:
+    """suggest: only the photos for which this tag is suggested and not answered yet.
+    among: only these photos, in this order."""
     include, exclude = parse_query(q)
     all_tags = conn.execute("SELECT id, name FROM tags").fetchall()
 
-    where, params = ["i.missing = 0"], []
+    here, params = _shown(folder, kind)
+    where = ["i.missing = 0", here]
 
-    def term_clause(term: str) -> str:
-        ids = [str(r["id"]) for r in all_tags if term_matches_tag(term, r["name"])]
-        stem = _stem(term)
-        params.extend([f"%{stem}%"] * 2)
-        # the path and the text read from the photo (OCR) match the stem: "вилата" -> "Вила"
-        other = "pylower(i.path) LIKE ? OR i.id IN (SELECT image_id FROM ocr WHERE norm LIKE ?)"
-        if not ids:
-            return f"({other})"
-        return (
-            f"(i.id IN (SELECT image_id FROM image_tags WHERE tag_id IN ({','.join(ids)}))"
-            f" OR {other})"
-        )
+    paths: list[tuple[int, str]] = []
 
-    for term in include:
-        where.append(term_clause(term))
-    for term in exclude:
-        where.append("NOT " + term_clause(term))
+    def term_clause(field: str, term: str) -> str:
+        if field == "година":
+            params.append(term)
+            return "substr(COALESCE(i.taken, datetime(i.mtime, 'unixepoch')), 1, 4) = ?"
+        found = re.compile(term_pattern(term)).search
+        clauses = []
+        if field != "папка":
+            ids = [str(r["id"]) for r in all_tags if found(r["name"])]
+            if ids:
+                clauses.append(f"i.id IN (SELECT image_id FROM image_tags WHERE tag_id IN ({','.join(ids)}))")
+        if field != "таг":
+            # a plain search for the part that every form shares is fast and leaves few texts for the expression
+            stem, soft = _search_stem(term)
+            part = (stem[:-1] if soft else stem).split()[0] if re.match(_LETTER, term) else term.split()[0]
+            if not paths:
+                paths.extend((r[0], r[1].lower()) for r in conn.execute(f"SELECT i.id, i.path FROM images i WHERE i.missing = 0 AND {here}", _shown(folder, kind)[1]))
+            hits = [i for i, path in paths if part in path and found(os.path.dirname(path) if field else path)]
+            if not field:  # the text read from the photo (OCR)
+                hits += [r[0] for r in conn.execute("SELECT image_id, norm FROM ocr WHERE instr(norm, ?)", (part,)) if found(r[1])]
+            if hits:
+                clauses.append("i.id IN (SELECT value FROM json_each(?))")
+                params.append(json.dumps(hits))
+        return f"({' OR '.join(clauses) or '0'})"
+
+    for field, term in include:
+        where.append(term_clause(field, term))
+    for field, term in exclude:
+        where.append("NOT " + term_clause(field, term))
     if untagged:
         where.append("i.id NOT IN (SELECT image_id FROM image_tags)")
     if review:
         where.append("i.id IN (SELECT image_id FROM image_tags WHERE source != 'manual')")
+    if suggest:
+        where.append("i.id IN (SELECT it.image_id FROM image_tags it JOIN tags t ON t.id = it.tag_id WHERE t.name = ? AND it.source != 'manual')")
+        params.append(suggest)
     if check_text:
         where.append("i.id IN (SELECT image_id FROM ocr WHERE review = 1)")
 
@@ -405,13 +637,18 @@ def search(
         "name": "i.name COLLATE NOCASE, i.path",
         "path": "i.path",
     }.get(sort, "i.path")
+    order_params = []
+    if among is not None:
+        where.append("i.id IN (SELECT value FROM json_each(?))")
+        params.append(json.dumps(among))
+        order, order_params = "(SELECT key FROM json_each(?) WHERE value = i.id)", [json.dumps(among)]
 
     sql_where = " AND ".join(where)
     total = conn.execute(f"SELECT COUNT(*) FROM images i WHERE {sql_where}", params).fetchone()[0]
     rows = conn.execute(
-        f"SELECT i.id, i.path, i.name, i.width, i.height, i.taken, i.rotation FROM images i "
+        f"SELECT i.id, i.path, i.name, i.width, i.height, i.taken, i.rotation, i.mtime, i.kind, i.kind_by FROM images i "
         f"WHERE {sql_where} ORDER BY {order} LIMIT ? OFFSET ?",
-        [*params, int(limit), int(offset)],
+        [*params, *order_params, int(limit), int(offset)],
     ).fetchall()
     tag_map = tags_for(conn, [r["id"] for r in rows])
     items = [
@@ -427,10 +664,29 @@ def search(
             "info": tag_map[r["id"]]["info"],
             "confirmed": tag_map[r["id"]]["confirmed"],
             "rotation": r["rotation"],
+            "kind": r["kind"],
+            "kind_by": r["kind_by"],
+            "v": int(r["mtime"]),
         }
         for r in rows
     ]
-    return {"total": total, "items": items, "include": include, "exclude": exclude}
+    # what the page marks in the text of a photo; \\p{L} is JavaScript for any letter
+    marks = [term_pattern(term, r"\p{L}") for field, term in include if not field and len(term) > 1]
+    shown = lambda terms: [f"{field}:{term}" if field else term for field, term in terms]
+    return {"total": total, "items": items, "include": shown(include), "exclude": shown(exclude), "marks": marks}
+
+
+def view_counts(conn: sqlite3.Connection, folder: str = "", kind: str = "") -> dict[str, int]:
+    """How many photos each view of the gallery holds, without a search."""
+    here, params = _shown(folder, kind)
+    return dict(conn.execute(
+        "SELECT COUNT(*) AS 'all', "
+        "COALESCE(SUM(i.id NOT IN (SELECT image_id FROM image_tags)), 0) AS untagged, "
+        "COALESCE(SUM(i.id IN (SELECT image_id FROM image_tags WHERE source != 'manual')), 0) AS review, "
+        "COALESCE(SUM(i.id IN (SELECT image_id FROM ocr WHERE review = 1)), 0) AS check_text "
+        f"FROM images i WHERE i.missing = 0 AND {here}",
+        params,
+    ).fetchone())
 
 
 def rotate(conn: sqlite3.Connection, image_ids: list[int], degrees: int) -> dict[int, int]:
@@ -460,18 +716,31 @@ def get_image(conn: sqlite3.Connection, image_id: int) -> sqlite3.Row | None:
 def roots(conn: sqlite3.Connection) -> list[dict]:
     out = []
     for r in conn.execute("SELECT id, path FROM roots ORDER BY path"):
-        n = conn.execute(
-            "SELECT COUNT(*) FROM images WHERE missing = 0 AND path LIKE ? ESCAPE '\\'",
-            (_under(r["path"]),),
-        ).fetchone()[0]
+        here, params = in_folder(r["path"])
+        n = conn.execute(f"SELECT COUNT(*) FROM images i WHERE i.missing = 0 AND {here}", params).fetchone()[0]
         out.append({"id": r["id"], "path": r["path"], "count": n, "exists": os.path.isdir(r["path"])})
     return out
 
 
-def _under(root: str) -> str:
-    root = root.rstrip(os.sep)
-    esc = root.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-    return esc + os.sep + "%"
+def in_folder(folder: str) -> tuple[str, list[str]]:
+    """SQL condition for the photos (`i`) in a folder and its subfolders, "" is every folder.
+
+    All paths that begin with "/a/b/" sort between "/a/b/" and "/a/b0", because 0
+    is the character after the slash. Unlike LIKE, this tells "Pics" from "pics"."""
+    if not folder:
+        return "1", []
+    root = folder.rstrip(os.sep)
+    return "(i.path >= ? AND i.path < ?)", [root + os.sep, root + chr(ord(os.sep) + 1)]
+
+
+def _shown(folder: str, kind: str) -> tuple[str, list[str]]:
+    """The photos of a folder, and of one kind when it is given."""
+    here, params = in_folder(folder)
+    return (f"{here} AND i.kind = ?", [*params, kind]) if kind else (here, params)
+
+
+def is_under(path: str, root: str) -> bool:
+    return path.startswith(root.rstrip(os.sep) + os.sep)
 
 
 def add_root(conn: sqlite3.Connection, path: str) -> str:
@@ -484,12 +753,39 @@ def add_root(conn: sqlite3.Connection, path: str) -> str:
 
 
 def remove_root(conn: sqlite3.Connection, path: str) -> None:
-    """Forget a folder. Its images are hidden but their tags are kept."""
+    """Forget a folder. Its images are hidden but their tags are kept. Photos that
+    another known folder also holds stay visible there."""
+    here, params = in_folder(path)
     with conn:
         conn.execute("DELETE FROM roots WHERE path = ?", (path,))
-        conn.execute(
-            "UPDATE images SET missing = 1 WHERE path LIKE ? ESCAPE '\\'", (_under(path),)
-        )
+        conn.execute("DELETE FROM settings WHERE key = 'last_folder' AND value = ?", (path,))
+        for r in conn.execute("SELECT path FROM roots").fetchall():
+            if is_under(path, r["path"]):
+                return
+            if is_under(r["path"], path):
+                other, more = in_folder(r["path"])
+                here += f" AND NOT {other}"
+                params += more
+        conn.execute(f"UPDATE images AS i SET missing = 1 WHERE {here}", params)
+
+
+_NAME_DATE = re.compile(r"(?<!\d)((?:19|20)\d\d)([-_.]?)(\d\d)\2(\d\d)"
+                        r"(?:(?:[-_. T]| at )?(\d\d)[-_.:]?(\d\d)[-_.:]?(\d\d)\d{0,3})?(?!\d)")
+
+
+def date_from_name(name: str) -> str | None:
+    """IMG_20230615_123456.jpg -> "2023-06-15 12:34:56". Cameras and phones write the date
+    in the name, and it survives a copy that changes the date of the file."""
+    for m in _NAME_DATE.finditer(name):
+        day, clock = (m[1], m[3], m[4]), (m[5] or 0, m[6] or 0, m[7] or 0)
+        for time in (clock, (0, 0, 0)):
+            try:
+                d = datetime(*map(int, day), *map(int, time))
+            except ValueError:
+                continue
+            if 1990 <= d.year <= datetime.now().year:
+                return d.isoformat(" ")
+    return None
 
 
 def _read_meta(path: str) -> tuple[int | None, int | None, str | None]:
@@ -506,32 +802,82 @@ def _read_meta(path: str) -> tuple[int | None, int | None, str | None]:
                 pass
             if (exif_orient := im.getexif().get(0x0112)) in (5, 6, 7, 8):
                 width, height = height, width
-            return width, height, taken
+            return width, height, taken or date_from_name(os.path.basename(path))
     except (UnidentifiedImageError, OSError, Image.DecompressionBombError):
         return None, None, None
 
 
-def scan_root(conn: sqlite3.Connection, root: str, progress=None) -> dict:
+class ScanStopped(Exception):
+    """The user gave up waiting. What was found so far is kept."""
+
+
+def check_folder(path: str) -> None:
+    """Raises ValueError, in words for the user, when the folder cannot be read."""
+    if not os.path.isdir(path):
+        raise ValueError(f"Папката не съществува: {path}")
+    try:
+        with os.scandir(path):
+            pass
+    except OSError:
+        raise ValueError(f"Няма достъп до папката: {path}") from None
+
+
+def _photo_files(root: str, skipped: dict[str, int] | None = None):
+    """(folder, names of the photos in it) for every folder that is not hidden."""
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
+        names = []
+        for f in sorted(filenames):
+            ext = os.path.splitext(f)[1].lower()
+            if f.startswith("."):
+                continue
+            if ext in IMAGE_EXTS:
+                names.append(f)
+            elif skipped is not None and ext in OTHER_EXTS:
+                skipped[OTHER_EXTS[ext]] = skipped.get(OTHER_EXTS[ext], 0) + 1
+        yield dirpath, names
+
+
+def count_files(root: str, stop: threading.Event | None = None) -> int:
+    """How many photo files there are, by name only, so that a scan can show how far it is."""
+    n = 0
+    for _, names in _photo_files(root):
+        if stop is not None and stop.is_set():
+            raise ScanStopped
+        n += len(names)
+    return n
+
+
+def scan_root(conn: sqlite3.Connection, root: str, progress=None, every: int = 500,
+              stop: threading.Event | None = None) -> dict:
     """Index images under root. Unchanged files are skipped.
 
     Files that disappeared are marked missing (tags kept). A new file with the
     same name and size as a missing one is treated as moved and keeps its tags.
+    So is one with another name but the same size, date and dimensions: a rename
+    changes none of them. `skipped` in the result counts the files that are not shown.
+    When the missing one is in a folder that is not there now (a disk that is not
+    connected), nobody knows if it was moved. Then the new photo gets a copy of
+    the tags and the old one keeps its own.
     """
-    stats = {"added": 0, "updated": 0, "moved": 0, "missing": 0, "seen": 0}
+    check_folder(root)
+    offline = [r["path"] for r in conn.execute("SELECT path FROM roots") if not os.path.isdir(r["path"])]
+    stats = {"added": 0, "updated": 0, "moved": 0, "missing": 0, "seen": 0, "skipped": {}}
     seen: set[str] = set()
     relinked: set[int] = set()
+    here, params = in_folder(root)
     known = {
         r["path"]: r
         for r in conn.execute(
-            "SELECT id, path, size, mtime, missing FROM images WHERE path LIKE ? ESCAPE '\\'",
-            (_under(root),),
+            f"SELECT i.id, i.path, i.size, i.mtime, i.missing FROM images i WHERE {here}",
+            params,
         )
     }
-    for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
-        for fn in sorted(filenames):
-            if fn.startswith(".") or os.path.splitext(fn)[1].lower() not in IMAGE_EXTS:
-                continue
+    for dirpath, names in _photo_files(root, stats["skipped"]):
+        for fn in names:
+            if stop is not None and stop.is_set():
+                conn.commit()
+                raise ScanStopped
             path = os.path.join(dirpath, fn)
             try:
                 st = os.stat(path)
@@ -539,8 +885,10 @@ def scan_root(conn: sqlite3.Connection, root: str, progress=None) -> dict:
                 continue
             seen.add(path)
             stats["seen"] += 1
-            if progress and stats["seen"] % 500 == 0:
-                progress(stats["seen"])
+            if stats["seen"] % every == 0:
+                conn.commit()  # other requests can write between the parts of a big folder
+                if progress:
+                    progress(stats["seen"])
             old = known.get(path)
             if old and old["size"] == st.st_size and old["mtime"] == st.st_mtime:
                 if old["missing"]:
@@ -548,7 +896,8 @@ def scan_root(conn: sqlite3.Connection, root: str, progress=None) -> dict:
                 continue
             w, h, taken = _read_meta(path)
             if w is None:
-                continue  # not a readable image
+                stats["skipped"][BROKEN] = stats["skipped"].get(BROKEN, 0) + 1
+                continue
             if old:
                 conn.execute(
                     "UPDATE images SET size=?, mtime=?, width=?, height=?, taken=?, missing=0 WHERE id=?",
@@ -556,29 +905,28 @@ def scan_root(conn: sqlite3.Connection, root: str, progress=None) -> dict:
                 )
                 stats["updated"] += 1
                 continue
-            moved = next(
-                (
-                    r
-                    for r in conn.execute(
-                        "SELECT id, path, missing FROM images WHERE name = ? AND size = ?",
-                        (fn, st.st_size),
-                    )
-                    if r["id"] not in relinked and (r["missing"] or not os.path.exists(r["path"]))
-                ),
-                None,
-            )
-            if moved:
+            gone = [r for r in conn.execute("SELECT id, path, name, mtime, width, height, missing FROM images WHERE size = ?", (st.st_size,))
+                    if r["id"] not in relinked and not os.path.exists(r["path"])]
+            moved = next((r for r in gone if r["name"] == fn), None)
+            if moved is None:
+                renamed = [r for r in gone if (r["mtime"], r["width"], r["height"]) == (st.st_mtime, w, h)]
+                moved = renamed[0] if len(renamed) == 1 else None  # of two equal files nobody knows which one it was
+            if moved and not any(is_under(moved["path"], r) for r in offline):
                 relinked.add(moved["id"])
                 conn.execute(
-                    "UPDATE images SET path=?, mtime=?, width=?, height=?, taken=?, missing=0 WHERE id=?",
-                    (path, st.st_mtime, w, h, taken, moved["id"]),
+                    "UPDATE images SET path=?, name=?, mtime=?, width=?, height=?, taken=?, missing=0 WHERE id=?",
+                    (path, fn, st.st_mtime, w, h, taken, moved["id"]),
                 )
+                _copy_text(conn, moved["path"], path)
                 stats["moved"] += 1
             else:
-                conn.execute(
+                new_id = conn.execute(
                     "INSERT INTO images(path, name, size, mtime, width, height, taken) VALUES (?,?,?,?,?,?,?)",
                     (path, fn, st.st_size, st.st_mtime, w, h, taken),
-                )
+                ).lastrowid
+                if moved:
+                    _copy_tags(conn, moved["id"], new_id)
+                    _copy_text(conn, moved["path"], path)
                 stats["added"] += 1
         conn.commit()
     gone = [
@@ -592,10 +940,34 @@ def scan_root(conn: sqlite3.Connection, root: str, progress=None) -> dict:
     return stats
 
 
+def _copy_tags(conn: sqlite3.Connection, old: int, new: int) -> None:
+    conn.execute("INSERT INTO image_tags(image_id, tag_id, source, score, note, was) "
+                 "SELECT ?, tag_id, source, score, note, was FROM image_tags WHERE image_id = ?", (new, old))
+    conn.execute("INSERT INTO rejected(image_id, tag_id) SELECT ?, tag_id FROM rejected WHERE image_id = ?", (new, old))
+    conn.execute("UPDATE images SET (rotation, kind, kind_by) = (SELECT rotation, kind, kind_by FROM images WHERE id = ?) "
+                 "WHERE id = ?", (old, new))
+
+
+def _copy_text(conn: sqlite3.Connection, old: str, new: str) -> None:
+    """The .md text is found by the path of the photo, so a moved photo needs it in the new place too."""
+    from .ocr import text_file, texts_root
+
+    root = texts_root(conn)
+    was, now = text_file(root, old), text_file(root, new)
+    if was.is_file() and not now.exists():
+        now.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(was, now)
+
+
 def scan_all(conn: sqlite3.Connection, progress=None) -> dict:
-    total = {"added": 0, "updated": 0, "moved": 0, "missing": 0, "seen": 0}
+    total = {"added": 0, "updated": 0, "moved": 0, "missing": 0, "seen": 0, "skipped": {}}
     for r in roots(conn):
-        if r["exists"]:
-            for k, v in scan_root(conn, r["path"], progress).items():
-                total[k] += v
+        try:
+            stats = scan_root(conn, r["path"], progress)
+        except ValueError:  # the folder is not there now; its photos stay as they are
+            continue
+        for why, n in stats.pop("skipped").items():
+            total["skipped"][why] = total["skipped"].get(why, 0) + n
+        for k, v in stats.items():
+            total[k] += v
     return total

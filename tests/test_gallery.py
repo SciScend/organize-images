@@ -1,5 +1,7 @@
+import http.client
 import json
 import os
+import re
 import tempfile
 import threading
 import unittest
@@ -9,7 +11,7 @@ from pathlib import Path
 from PIL import Image
 
 from gallery import db
-from gallery.server import serve
+from gallery.server import STATIC, STATIC_TYPES, serve
 
 
 def make_img(path: Path, color="red", size=(64, 48)):
@@ -98,6 +100,22 @@ class GalleryTest(unittest.TestCase):
         self.assertEqual(db.scan_root(self.conn, self.root)["missing"], 1)
         self.assertNotIn("IMG_001.jpg", self.ids())
 
+    def test_view_counts_match_the_filters(self):
+        self.assertEqual(db.view_counts(self.conn), {"all": 3, "untagged": 3, "review": 0, "check_text": 0})
+        a, b = self.id_of("IMG_001.jpg"), self.id_of("IMG_002.png")
+        db.add_tags(self.conn, [a], ["вила"])
+        with self.conn:
+            self.conn.execute("INSERT INTO image_tags(image_id, tag_id, source) VALUES (?, ?, 'auto')",
+                              (b, db._tag_id(self.conn, "море")))
+            self.conn.execute("INSERT INTO ocr(image_id, mtime, text, norm, review) VALUES (?, 0, 'т', 'т', 1)", (a,))
+        counts = db.view_counts(self.conn)
+        self.assertEqual(counts, {"all": 3, "untagged": 1, "review": 1, "check_text": 1})
+        for view in ("untagged", "review", "check_text"):
+            self.assertEqual(counts[view], db.search(self.conn, **{view: True})["total"])
+        os.remove(self.pics / "Вила" / "IMG_001.jpg")
+        db.scan_root(self.conn, self.root)
+        self.assertEqual(db.view_counts(self.conn), {"all": 2, "untagged": 1, "review": 1, "check_text": 0})
+
 
 class ServerTest(unittest.TestCase):
     def setUp(self):
@@ -151,6 +169,97 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(items[0]["rotation"], 90)
         with self.assertRaises(urllib.error.HTTPError):
             self.call("/image/999")
+
+    def raw(self, path, host=None):
+        """Send the path exactly as given, without the clean-up urllib does."""
+        c = http.client.HTTPConnection("127.0.0.1", self.httpd.server_address[1], timeout=10)
+        c.putrequest("GET", path, skip_host=host is not None)
+        if host is not None:
+            c.putheader("Host", host)
+        c.endheaders()
+        r = c.getresponse()
+        body = r.read()
+        c.close()
+        return r.status, r.headers.get("Content-Type"), body
+
+    def test_static_files(self):
+        for f in sorted(STATIC.iterdir()):
+            status, ctype, body = self.raw("/static/" + f.name)
+            self.assertEqual((status, ctype), (200, STATIC_TYPES[f.suffix]), f.name)
+            self.assertEqual(body, f.read_bytes())
+
+    def test_static_never_leaves_its_folder(self):
+        for path in ("/static/", "/static", "/static/../server.py", "/static/..%2fserver.py", "/static/%2e%2e/server.py",
+                     "/static//etc/passwd", "/static/./index.html", "/static/x/../index.html", "/static/none.css"):
+            status, ctype, body = self.raw(path)
+            self.assertEqual((status, json.loads(body)), (404, {"error": "Няма такъв файл"}), path)
+
+    def test_page_loads_only_its_own_files(self):
+        """Every file the page names exists, and nothing comes from the network."""
+        for f in STATIC.iterdir():
+            if f.suffix not in (".html", ".css", ".js"):
+                continue
+            text = f.read_text("utf-8")
+            for name in re.findall(r"/static/([\w.-]+)", text):
+                self.assertTrue((STATIC / name).is_file(), f"{f.name}: {name}")
+            urls = set(re.findall(r"(?:https?:)?//[\w-]+\.[\w./-]+", text)) - {"http://www.w3.org/2000/svg"}
+            self.assertEqual(urls, set(), f.name)
+
+    def test_every_used_icon_exists(self):
+        have = set(re.findall(r'<symbol id="([\w-]+)"', (STATIC / "icons.svg").read_text("utf-8")))
+        for f in STATIC.iterdir():
+            if f.suffix in (".html", ".js"):
+                text = f.read_text("utf-8")
+                used = set(re.findall(r'icons\.svg#([\w-]+)|\bicon(?:\(|: )"([\w-]+)"', text))
+                self.assertEqual({a or b for a, b in used} - have, set(), f.name)
+
+    def test_colors_live_only_in_the_variables(self):
+        """docs/ui-design.md: a new color goes into both :root blocks of ui.css, nowhere else."""
+        color = re.compile(r"#[0-9a-fA-F]{3,8}\b(?![\w-])|\b(?:rgb|rgba|hsl|hsla|oklch)\(")
+        names = []
+        for f in STATIC.iterdir():
+            if f.suffix not in (".html", ".css", ".js"):
+                continue
+            text = f.read_text("utf-8")
+            if f.name == "ui.css":
+                blocks = re.findall(r":root \{.*?\n *\}", text, re.S)
+                # both themes define the same colors
+                names = [set(re.findall(r"(--[\w-]+): *#", b)) for b in blocks[:2]]
+                for b in blocks[:2]:
+                    text = text.replace(b, "")
+            text = re.sub(r"icons\.svg#[\w-]+", "", text)
+            self.assertEqual(color.findall(text), [], f.name)
+        self.assertEqual(names[0], names[1])
+        self.assertIn("--accent", names[0])
+
+    def test_counts(self):
+        self.call("/api/roots", {"path": str(self.pics)})
+        self.assertEqual(json.loads(self.call("/api/counts")[1]), {"all": 1, "untagged": 1, "review": 0, "check_text": 0})
+
+    def test_folders(self):
+        (self.pics / "Вила").mkdir()
+        (self.pics / "автобус").mkdir()
+        (self.pics / ".скрита").mkdir()
+        (self.pics / "бележка.txt").write_text("x")
+        got = json.loads(self.call("/api/folders?path=" + urllib.parse.quote(str(self.pics)))[1])
+        here = self.pics.resolve()
+        self.assertEqual(got, {
+            "path": str(here), "name": "pics", "parent": str(here.parent), "photos": 1,
+            "folders": [{"name": "автобус", "path": str(here / "автобус")}, {"name": "Вила", "path": str(here / "Вила")}],
+        })
+        self.assertIsNone(json.loads(self.call("/api/folders?path=/")[1])["parent"])
+        self.assertEqual(json.loads(self.call("/api/folders")[1])["path"], str(Path.home().resolve()))
+        for bad in (str(self.pics / "няма"), str(self.pics / "a.jpg"), "pics"):
+            with self.assertRaises(urllib.error.HTTPError) as e:
+                self.call("/api/folders?path=" + urllib.parse.quote(bad))
+            self.assertEqual(e.exception.code, 400)
+            e.exception.close()
+
+    def test_folders_refuse_a_foreign_name(self):
+        """A site that points its own name at 127.0.0.1 must not see the disk."""
+        self.assertEqual(self.raw("/api/folders", host="evil.example")[0], 403)
+        for ok in ("localhost:8765", "127.0.0.1", "[::1]:8765"):
+            self.assertEqual(self.raw("/api/folders", host=ok)[0], 200, ok)
 
 
 import urllib.error  # noqa: E402

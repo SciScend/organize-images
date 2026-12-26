@@ -208,8 +208,9 @@ class OcrTest(unittest.TestCase):
         f = Path(ocr.save_text(self.conn, iid, "ЕВН фактура 9-17ч.", reviewed=False)["file"])
 
         def fake_claude(cmd, input, **kw):
-            self.assertEqual(cmd[:4], ["claude", "-p", "--model", "opus"])
+            self.assertEqual(cmd[:4], ["claude", "-p", "--model", "claude-opus-5-6"])
             self.assertIn(str(f), input)
+            self.assertEqual(input.count("checked by Opus-5.6`"), 2)
             f.write_text(f.read_text("utf-8").replace("9-17", "8-17"), "utf-8")
             return mock.Mock(returncode=0, stdout="1\n", stderr="")
 
@@ -222,6 +223,11 @@ class OcrTest(unittest.TestCase):
                 threading.Event().wait(0.05)
         self.assertEqual(verify.status(iid)["state"], "done")
         self.assertEqual(self.names("8-17ч"), {"fak.jpg"})  # the corrected text is searched
+
+    def test_model_label_with_and_without_a_minor_version(self):
+        from gallery import verify
+        self.assertEqual(verify.label("claude-opus-5-6"), "Opus-5.6")
+        self.assertEqual(verify.label("claude-sonnet-5"), "Sonnet-5")
 
     def test_text_from_tsv(self):
         head = "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n"
