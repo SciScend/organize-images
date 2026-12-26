@@ -118,13 +118,13 @@ def _scope_sql(settings: dict) -> tuple[str, list]:
         return "0", []
     if settings["ocr_scope"] == "all":
         return "1", []
-    # documents, photos with one of the document tags, and the few tagged by hand: they are
-    # the examples that learning from text needs
+    # documents and the other images that are no photos, photos with one of the document tags, and
+    # the few tagged by hand: they are the examples that learning from text needs
     tags = db.split_tags(settings["ocr_tags"])
     by_tag = f"t.name IN ({','.join('?' * len(tags))})" if tags else "0"
     manual = "it.source = 'manual'" if settings["text_learn_enabled"] == "1" else "0"
     return (
-        f"(i.kind = 'document' OR i.id IN (SELECT it.image_id FROM image_tags it JOIN tags t ON t.id = it.tag_id "
+        f"(i.kind != 'photo' OR i.id IN (SELECT it.image_id FROM image_tags it JOIN tags t ON t.id = it.tag_id "
         f"WHERE {by_tag} OR {manual}))",
         tags,
     )

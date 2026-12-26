@@ -37,7 +37,7 @@ CREATE TABLE IF NOT EXISTS images (
     taken   TEXT,
     missing INTEGER NOT NULL DEFAULT 0,
     rotation INTEGER NOT NULL DEFAULT 0,  -- degrees clockwise, set by the user; the file is not changed
-    kind    TEXT NOT NULL DEFAULT 'photo',   -- 'photo' or 'document', see kinds.py
+    kind    TEXT NOT NULL DEFAULT 'photo',   -- 'photo', 'document' or 'other', see kinds.py
     kind_by TEXT NOT NULL DEFAULT ''         -- 'manual': set by the user, never changed automatically
 );
 CREATE INDEX IF NOT EXISTS idx_images_size ON images(size);  -- a scan looks for moved files by size
@@ -208,7 +208,7 @@ DEFAULT_SETTINGS = {
     "learn_min_examples": "3",
     "learn_similarity": "0.85",  # cosine similarity to the nearest photo you tagged
     "folder_enabled": "1",
-    "by_kind_enabled": "1",      # documents learn from text only, photos from their looks only
+    "by_kind_enabled": "1",      # documents learn from text only, photos from their looks only, other images from both
     "ocr_enabled": "0",          # reading text is slower, so the user switches it on
     "ocr_scope": "tags",         # 'tags': only photos with one of ocr_tags; 'all'
     "ocr_tags": "документ, фактура, скрийншот",

@@ -11,7 +11,8 @@
    its .md file (see ocr.py). Such a document gets no tags from 1 and 2.
 
 To the model all pages with text look alike, so documents get tags only from
-folder names and text, and photos do not learn from text (setting by_kind_enabled).
+folder names and text, and photos do not learn from text. The other images, such as
+cards, maps and screens, get tags from all sources (setting by_kind_enabled).
 
 Automatic tags are stored with source 'auto', 'folder', 'text' or 'file'. They are
 recomputed from scratch on every run, never override your own tags, and never come back on
