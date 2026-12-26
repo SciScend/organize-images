@@ -234,7 +234,8 @@ function merge(names) {
   const rows = mine.map((t) => choice(t.name, t.name, el("span", { className: "muted small" }, photos(t.count))));
   rows.push(choice("", null, other));
   radios[radios.length - 1].setAttribute("aria-label", "Друго име");
-  other.onfocus = other.oninput = () => { radios[radios.length - 1].checked = true; count(); };
+  // not on focus: Tab passes through the field on its way to the buttons
+  other.onclick = other.oninput = () => { radios[radios.length - 1].checked = true; count(); };
   other.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); go(); } });
   const d = dialog({ title: `Сливане на ${manyTags(names.length)}`, body: [el("p", {}, "Кое име да остане?"), el("ul", { className: "merge" }, rows), line],
     footer: [btn({ label: "Отказ", kind: "quiet", onclick: () => d.close() }), ok] });

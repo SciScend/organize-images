@@ -36,7 +36,7 @@ function query() {
 }
 export async function reload() {
   Object.assign(state, { items: [], byId: new Map(), total: 0, done: false, failed: false, lastClicked: null, touched: new Set(), listId: state.listId + 1 });
-  if (state.suggest) state.selected.clear();
+  if (state.suggest) { state.selected.clear(); $("decide").hidden = true; }  // its words are for the photos of the old list
   expanded.clear();
   $("qClear").hidden = !$("q").value;
   $("empty").hidden = true;
@@ -81,7 +81,7 @@ export async function loadMore(fresh = false, limit = PAGE) {
     state.failed = true;
     const again = btn({ label: "Опитай пак", icon: "refresh-cw", onclick: () => (fresh ? reload() : loadMore()) });
     if (fresh) {
-      clearGrid(); $("count").textContent = "";
+      clearGrid(); $("count").textContent = ""; $("startReview").hidden = $("selAll").disabled = true; syncSelection();
       showEmpty({ icon: "unplug", title: "Снимките не се заредиха", text: sentence(e.message), actions: [again] });
     } else $("sentinel").replaceChildren(again);
   } finally { if (id === state.reqId) state.loading = false; }
@@ -317,14 +317,14 @@ function cardTags(it) {
   return box;
 }
 // the suggestions of a photo as a list with the two answers; also used in the opened photo
-export function suggestionRows(it) {
+export function suggestionRows(it, answer = (action, t) => changeTags(action, [it.id], [t])) {
   return it.auto.map((t) => {
     const info = it.info[t], pct = percent(info);
     return el("li", {}, el("div", { className: "what" }, el("strong", {}, t),
       pct != null && el("span", { className: "n" + (pct < 65 ? " low" : ""), title: `Увереност ${pct}%${pct < 65 ? ", ниска" : ""}` }, `${pct}%`),
       el("span", { className: "why" }, sourceText(info))),
-      btn({ icon: "check", small: true, title: `Потвърди: ${t}`, "data-key": `ok:${t}`, onclick: () => changeTags("confirm", [it.id], [t]) }),
-      btn({ icon: "x", small: true, title: `Отхвърли: ${t}. Няма да се предложи пак за тази снимка`, "data-key": `no:${t}`, onclick: () => changeTags("remove", [it.id], [t]) }));
+      btn({ icon: "check", small: true, title: `Потвърди: ${t}`, "data-key": `ok:${t}`, onclick: () => answer("confirm", t) }),
+      btn({ icon: "x", small: true, title: `Отхвърли: ${t}. Няма да се предложи пак за тази снимка`, "data-key": `no:${t}`, onclick: () => answer("remove", t) }));
   });
 }
 // in the review by tag: why it is suggested, or that it was answered in the opened photo
@@ -767,4 +767,5 @@ $("likeStop").onclick = endSimilar;
 $("byTag").onchange = (e) => reviewTag(e.target.value);
 $("decideStop").onclick = () => { $("byTag").focus(); reviewTag(""); };
 $("decideOk").onclick = decide;
-$("startReview").onclick = () => openViewer(Math.max(0, state.items.findIndex((it) => it.auto.length)));
+// while the list is loading there is nothing to open yet
+$("startReview").onclick = () => { if (state.items.length) openViewer(Math.max(0, state.items.findIndex((it) => it.auto.length))); };

@@ -125,12 +125,12 @@ export function renderViewerTags() {
   keepFocus($("vSuggest"), () => {
     $("vSuggest").hidden = !it.auto.length; $("vConfirm").hidden = it.auto.length < 2;
     pick = Math.max(0, Math.min(pick, it.auto.length - 1));
-    const rows = suggestionRows(it);
+    const rows = suggestionRows(it, (action, t) => { pick = it.auto.indexOf(t); return answer(action); });
     if (rows[pick]) rows[pick].classList.add("now");
     $("vSuggestions").replaceChildren(...rows);
   }, () => $("viewer"));
 }
-// The marked suggestion is answered with Y and N. When the last one is answered in "За преглед",
+// The marked suggestion is answered with Y and N, and every one with its buttons. When the last one is answered in "За преглед",
 // the next photo comes by itself.
 let pick = 0, answering = false;
 async function answer(action) {

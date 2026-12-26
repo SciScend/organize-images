@@ -17,7 +17,7 @@ export function chooseFolder({ title = "Изберете папка", action = "
     try { data = await api("/api/folders?" + new URLSearchParams({ path: p })); }
     catch (e) { if (mine === asked) { say(e.message, true); if (!here) ok.disabled = false; } return false; }
     if (mine !== asked) return false;
-    here = data; path.value = data.path; ok.disabled = false;
+    here = data; path.value = data.path; path.scrollLeft = path.scrollWidth; ok.disabled = false;
     const item = (name, text, to) => el("button", { type: "button", onclick: () => open(to, true) }, icon(name), text);
     list.replaceChildren(...[data.parent && item("corner-left-up", "Нагоре", data.parent),
       ...data.folders.map((f) => item("folder", f.name, f.path))].filter(Boolean));
