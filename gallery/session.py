@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import contextlib
 import threading
 import time
 import traceback
 from pathlib import Path
 
-from . import db, verify
+from . import backup, db, verify
+from .undo import Undo
 
 
 class Session:
@@ -22,6 +24,9 @@ class Session:
         self.log = log
         self.folder = ""            # the open folder, "" until one is chosen
         self.opening: dict = {"state": "idle"}
+        self.undo = Undo()
+        self.skipped: dict[str, int] = {}  # files the last scan did not take, by reason
+        self.backup_error = ""      # why the copy at the start was not made, for the user
         self.scan_lock = threading.Lock()
         self.stop = lambda: None    # ends the program; set by whoever runs the server
         self.ended = threading.Event()  # set when the server stops, whatever the reason
@@ -67,6 +72,23 @@ class Session:
             self._thread.join()
         self.opening = {"state": "idle"}
 
+    def restore(self, name: str) -> None:
+        """Go back to a safety copy. All background work stands still meanwhile."""
+        if verify.running():
+            raise ValueError("Изчакайте да свърши проверката с Opus")
+        self.cancel()
+        with self.scan_lock, (self.tagger.paused() if self.tagger is not None else contextlib.nullcontext()):
+            backup.restore(self.db_path, name)
+            self.undo.clear()
+            conn = db.connect(self.db_path)
+            try:
+                if self.folder not in {r["path"] for r in db.roots(conn)}:
+                    self.folder = ""  # it was added after the copy
+                elif Path(self.folder).is_dir():
+                    db.scan_root(conn, self.folder)  # photos that came after the copy
+            finally:
+                conn.close()
+
     def _open(self, path: str, give_up: threading.Event) -> None:
         conn = None
         added = ""
@@ -110,7 +132,8 @@ class Session:
         if not total:
             raise ValueError(f"В тази папка няма снимки: {path}")
         self.opening = {**self.opening, "total": total}
-        db.scan_root(conn, path, lambda n: self.opening.update(done=n), every=50, stop=give_up)
+        stats = db.scan_root(conn, path, lambda n: self.opening.update(done=n), every=50, stop=give_up)
+        self.skipped = stats["skipped"]
         if not db.view_counts(conn, path)["all"]:
             raise ValueError(f"Снимките в тази папка не могат да се прочетат: {path}")
 

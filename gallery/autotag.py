@@ -15,7 +15,7 @@ a photo you removed them from.
 
 from __future__ import annotations
 
-import os
+import contextlib
 import re
 import sqlite3
 import threading
@@ -176,10 +176,12 @@ def folder_tag_names(path: str, roots: list[str]) -> list[str]:
 
 def folder_tags(conn) -> dict[tuple[int, str], None]:
     roots = [r["path"] for r in db.roots(conn)]
+    alias = dict(conn.execute("SELECT name, tag FROM tag_alias").fetchall())  # renamed and deleted tags
     out = {}
     for image_id, path in conn.execute("SELECT id, path FROM images WHERE missing = 0"):
         for tag in folder_tag_names(path, roots):
-            out[(image_id, tag)] = None
+            if tag := alias.get(tag, tag):
+                out[(image_id, tag)] = None
     return out
 
 
@@ -261,6 +263,7 @@ class AutoTagger:
         self._stop = threading.Event()
         self._interrupt = threading.Event()  # stop, or another folder was opened
         self._working = False
+        self._turn = threading.Lock()  # held while working, and by whoever needs the worker to stand still
         self._thread = threading.Thread(target=self._loop, name="autotag", daemon=True)
 
     def start(self):
@@ -291,6 +294,19 @@ class AutoTagger:
         self._due = max(self._due, time.time() + delay)
         self._wake.set()
 
+    @contextlib.contextmanager
+    def paused(self, wait: float = 60):
+        """No work while this lasts. Afterwards everything is looked at again."""
+        self._interrupt.set()
+        if not self._turn.acquire(timeout=wait):
+            self.request(full=True)
+            raise ValueError("Снимките още се обработват. Опитайте пак след малко.")
+        try:
+            yield
+        finally:
+            self._turn.release()
+            self.request(full=True)
+
     def _set(self, **kw):
         self.status.update(kw, updated=time.time())
 
@@ -301,8 +317,10 @@ class AutoTagger:
             self._wake.wait()
             while time.time() < self._due and not self._stop.is_set():
                 time.sleep(0.2)
+            self._turn.acquire()
             self._interrupt.clear()
             if self._stop.is_set():
+                self._turn.release()
                 return
             self._working = True
             self._wake.clear()
@@ -341,3 +359,4 @@ class AutoTagger:
             finally:
                 conn.close()
                 self._working = False
+                self._turn.release()

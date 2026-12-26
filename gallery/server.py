@@ -7,7 +7,10 @@ import json
 import mimetypes
 import os
 import select
+import shutil
 import threading
+import traceback
+from datetime import datetime
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -15,7 +18,7 @@ from urllib.parse import parse_qs, urlparse
 
 from PIL import Image, ImageOps
 
-from . import db, ocr, verify
+from . import backup, db, ocr, verify
 from .session import Session
 
 STATIC = Path(__file__).parent / "static"
@@ -30,7 +33,17 @@ STATIC_TYPES = {
 }
 THUMB_SIZE = 480
 FULL_SIZE = 3200  # a turned photo in the viewer; enough to read a document
-_thumb_lock = threading.Lock()
+MAX_BODY = 20_000_000
+NOT_IN_BROWSERS = {".tif", ".tiff"}                   # shown as a JPEG copy
+MAY_BE_CLEAR = {".png", ".gif", ".webp", ".tif", ".tiff"}  # formats with transparency
+
+
+class Problem(Exception):
+    """A request that cannot be done, with the reason in words for the user."""
+
+    def __init__(self, text: str, status=HTTPStatus.BAD_REQUEST):
+        super().__init__(text)
+        self.status = status
 
 
 def make_thumb(src: str, dest: Path, mtime: float, rotation: int = 0, size: int = THUMB_SIZE) -> bool:
@@ -41,6 +54,11 @@ def make_thumb(src: str, dest: Path, mtime: float, rotation: int = 0, size: int 
             im.draft("RGB", (size * 2, size * 2))  # fast JPEG downscale
             im = db.turn(ImageOps.exif_transpose(im), rotation)
             im.thumbnail((size, size))
+            if im.has_transparency_data:
+                im = im.convert("RGBA")
+                paper = Image.new("RGB", im.size, "white")
+                paper.paste(im, mask=im.getchannel("A"))
+                im = paper
             if im.mode not in ("RGB", "L"):
                 im = im.convert("RGB")
             dest.parent.mkdir(parents=True, exist_ok=True)
@@ -98,12 +116,79 @@ def make_handler(db_path: Path, thumbs: Path, session: Session):
             tagger.request(full=full, delay=delay)
 
     class Handler(BaseHTTPRequestHandler):
-        server_version = "Gallery/0.1"
+        server_version = "Gallery"
+        sys_version = ""
 
         def log_message(self, fmt, *args):  # keep the terminal quiet
             pass
 
         # ------------------------------------------------ helpers
+        def end_headers(self):
+            # the page uses only its own files, and no other page can show it inside itself
+            self.send_header("Content-Security-Policy", "default-src 'self'; img-src 'self' data: blob:; object-src 'none'; "
+                                                        "base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+            self.send_header("Referrer-Policy", "no-referrer")
+            super().end_headers()
+
+        def _guard(self, answer):
+            """Every request gets an answer, and the details of a mistake go to the log."""
+            try:
+                answer()
+            except Problem as e:
+                self._error(str(e), e.status)
+            except OSError as e:
+                if isinstance(e, ConnectionError):
+                    return  # the page did not wait for the answer
+                session.log(traceback.format_exc())
+                self._error(f"Файл или папка не може да се ползва: {e.strerror or e}", HTTPStatus.INTERNAL_SERVER_ERROR)
+            except Exception:
+                session.log(traceback.format_exc())
+                self._error("Нещо се обърка в програмата. Подробностите са в дневника.", HTTPStatus.INTERNAL_SERVER_ERROR)
+
+        def do_GET(self):
+            self._guard(self._get)
+
+        def do_POST(self):
+            self._guard(self._post)
+
+        @staticmethod
+        def _number(raw, name: str = "номер", low: int = 0) -> int:
+            try:
+                n = int(raw)
+            except (ValueError, TypeError, OverflowError):
+                raise Problem(f"Невалиден {name}") from None
+            if not low <= n < 2**63:
+                raise Problem(f"Невалиден {name}")
+            return n
+
+        def _ids(self, conn, body: dict) -> list[int]:
+            raw = body.get("ids")
+            if not isinstance(raw, list) or not raw:
+                raise Problem("Изберете снимки")
+            ids = list(dict.fromkeys(self._number(i, "номер на снимка") for i in raw))
+            known = conn.execute("SELECT COUNT(*) FROM images WHERE id IN (SELECT value FROM json_each(?))", (json.dumps(ids),)).fetchone()[0]
+            if known < len(ids):
+                raise Problem("Няма такава снимка", HTTPStatus.NOT_FOUND)
+            return ids
+
+        @staticmethod
+        def _words(body: dict, key: str) -> str:
+            text = body.get(key, "")
+            if not isinstance(text, str):
+                raise Problem("Невалидни данни")
+            return text
+
+        @staticmethod
+        def _tag_list(body: dict) -> list[str]:
+            tags = body.get("tags") or []
+            if isinstance(tags, str):
+                tags = db.split_tags(tags)
+            if not isinstance(tags, list) or not all(isinstance(t, str) for t in tags):
+                raise Problem("Невалидни данни")
+            return list(dict.fromkeys(t for t in map(db.normalize_tag, tags) if t))
+
         def _conn(self):
             return db.connect(db_path)
 
@@ -132,10 +217,18 @@ def make_handler(db_path: Path, thumbs: Path, session: Session):
             self.wfile.write(data)
 
         def _body(self) -> dict:
-            n = int(self.headers.get("Content-Length") or 0)
+            n = self._number(self.headers.get("Content-Length") or 0, "размер")
+            if n > MAX_BODY:
+                raise Problem("Заявката е твърде голяма", HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
             if not n:
                 return {}
-            return json.loads(self.rfile.read(n).decode("utf-8"))
+            try:
+                body = json.loads(self.rfile.read(n).decode("utf-8"))
+            except (ValueError, RecursionError):
+                raise Problem("Невалидни данни") from None
+            if not isinstance(body, dict):
+                raise Problem("Невалидни данни")
+            return body
 
         def _local_name(self) -> bool:
             """False when the page came through a domain name. A foreign site can point
@@ -183,18 +276,30 @@ def make_handler(db_path: Path, thumbs: Path, session: Session):
                 session.window_closed()
 
         def _image_row(self, raw_id: str):
-            try:
-                image_id = int(raw_id)
-            except ValueError:
+            if not raw_id.isdecimal() or len(raw_id) > 18:
                 return None
+            image_id = int(raw_id)
             conn = self._conn()
             try:
                 return db.get_image(conn, image_id)
             finally:
                 conn.close()
 
+        def _changed(self, conn, label: str, ids: list[int] | None, tags: list[str] | None, act):
+            """Do something with tags so that it can be taken back."""
+            step = session.undo.before_tags(conn, label, ids, tags)
+            try:
+                act()
+            except BaseException:
+                session.undo.drop(step)
+                raise
+            kick(full=False, delay=3)  # learn from the new tags
+            return self._json({"ok": True, "undo": step, "tags": db.tags_for(conn, ids) if ids is not None else {}})
+
         # ------------------------------------------------ GET
-        def do_GET(self):
+        def _get(self):
+            if not self._local_name():
+                return self._refuse()
             url = urlparse(self.path)
             qs = {k: v[-1] for k, v in parse_qs(url.query).items()}
             parts = url.path.strip("/").split("/")
@@ -208,7 +313,7 @@ def make_handler(db_path: Path, thumbs: Path, session: Session):
                 if f is None:
                     return self._error("Няма такъв файл", HTTPStatus.NOT_FOUND)
                 return self._file(f, STATIC_TYPES[f.suffix])
-            if url.path in ("/api/folders", "/api/start", "/api/open", "/api/running", "/api/window") and not self._own_page():
+            if not self._own_page():  # photos, texts and folders are only for the page of the gallery
                 return self._refuse()
             if url.path == "/api/window":
                 return self._window()
@@ -228,10 +333,12 @@ def make_handler(db_path: Path, thumbs: Path, session: Session):
                 if row is None:
                     return self._error("Няма такава снимка", HTTPStatus.NOT_FOUND)
                 rot = row["rotation"]
-                if parts[0] == "image" and not rot:
+                ext = os.path.splitext(row["path"])[1].lower()
+                if parts[0] == "image" and not rot and ext not in NOT_IN_BROWSERS:
                     return self._file(row["path"], cache=True)
-                # a turned photo is served as a turned copy; the name changes with the rotation
-                name = f"{row['id']}_{rot}.jpg" if rot else f"{row['id']}.jpg"
+                # a turned photo is served as a turned copy; the name changes with the rotation.
+                # The "w" is for copies on white: older ones of the same photos were on black
+                name = f"{row['id']}{'w' if ext in MAY_BE_CLEAR else ''}{f'_{rot}' if rot else ''}.jpg"
                 if parts[0] == "image":
                     dest = thumbs / "turned" / name
                     ok = make_thumb(row["path"], dest, row["mtime"], rot, FULL_SIZE)
@@ -253,23 +360,29 @@ def make_handler(db_path: Path, thumbs: Path, session: Session):
                             review=qs.get("review") == "1",
                             check_text=qs.get("check_text") == "1",
                             sort=qs.get("sort", "newest"),
-                            offset=int(qs.get("offset", 0)),
-                            limit=min(int(qs.get("limit", 200)), 1000),
+                            offset=self._number(qs.get("offset", 0), "номер"),
+                            limit=min(self._number(qs.get("limit", 200), "брой"), 1000),
                             folder=session.folder,
                         )
                     )
                 if url.path == "/api/tags":
                     return self._json(db.tag_counts(conn, session.folder))
+                if url.path == "/api/tags/all":
+                    return self._json(db.all_tags(conn))
+                if url.path == "/api/backups":
+                    return self._json({"copies": backup.copies(db_path), "folder": str(backup.folder(db_path)), "error": session.backup_error})
+                if url.path == "/api/export":
+                    return self._export(conn)
                 if url.path == "/api/counts":
                     return self._json(db.view_counts(conn, session.folder))
                 if url.path == "/api/roots":
                     return self._json(db.roots(conn))
                 if url.path == "/api/start":
-                    return self._json({**session.choices(conn), "busy": session.busy})
+                    return self._json({**session.choices(conn), "busy": session.busy, "backup_error": session.backup_error, "skipped": session.skipped})
                 if url.path == "/api/auto":
                     status = dict(tagger.status) if tagger else {"state": "off", "message": "Изключено"}
                     settings = db.get_settings(conn)
-                    return self._json({"status": status, "settings": settings, "ocr": ocr.status(conn, settings, session.folder),
+                    return self._json({"status": status, "settings": settings, "claude": verify.available()[0], "ocr": ocr.status(conn, settings, session.folder),
                                        "folder": session.folder})
                 if url.path == "/api/ocr/estimate":
                     # how many photos other OCR settings would read, before saving them
@@ -278,8 +391,10 @@ def make_handler(db_path: Path, thumbs: Path, session: Session):
                     return self._json(ocr.status(conn, settings, session.folder))
                 if parts[:2] == ["api", "text"] and len(parts) == 3 and parts[2].isdigit():
                     image_id = int(parts[2])
+                    img = db.get_image(conn, image_id)
                     return self._json({**ocr.text_of(conn, image_id), "verify": verify.status(image_id),
-                                       "can_verify": verify.available()[0]})
+                                       "can_verify": db.get_settings(conn)["opus_enabled"] == "1" and verify.available()[0],
+                                       "previous": img is not None and verify.previous_file(db_path, img["path"]).is_file()})
                 if url.path == "/api/rules":
                     return self._json(ocr.rules(conn))
                 if url.path == "/api/vocab":
@@ -288,14 +403,22 @@ def make_handler(db_path: Path, thumbs: Path, session: Session):
                 conn.close()
             self._error("Няма такъв адрес", HTTPStatus.NOT_FOUND)
 
+        def _export(self, conn):
+            data = backup.export(conn)
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "application/zip")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Content-Disposition", f'attachment; filename="gallery-export-{datetime.now():%Y-%m-%d}.zip"')
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(data)
+
         # ------------------------------------------------ POST
-        def do_POST(self):
-            if not self._own_page():
+        def _post(self):
+            # a form on another page can send anything but this type without asking the browser first
+            if not self._own_page() or self.headers.get_content_type() != "application/json":
                 return self._refuse()
-            try:
-                body = self._body()
-            except (ValueError, UnicodeDecodeError):
-                return self._error("Невалидни данни")
+            body = self._body()
             path = urlparse(self.path).path
             if path == "/api/open":
                 folder = body.get("path")
@@ -306,51 +429,61 @@ def make_handler(db_path: Path, thumbs: Path, session: Session):
             if path == "/api/open/cancel":
                 session.cancel()
                 return self._json({"ok": True})
+            if path == "/api/backups/restore":
+                try:
+                    session.restore(self._words(body, "name"))
+                except ValueError as e:
+                    raise Problem(str(e)) from None
+                shutil.rmtree(thumbs, ignore_errors=True)  # the small copies are kept by number, and the numbers may differ now
+                return self._json({"ok": True, "folder": session.folder})
             if path == "/api/quit":
                 self._json({"ok": True})
                 self.wfile.flush()
                 return session.stop()
             conn = self._conn()
             try:
-                if path in ("/api/tags/add", "/api/tags/remove"):
-                    ids = [int(i) for i in body.get("ids", [])]
-                    tags = body.get("tags", [])
-                    if isinstance(tags, str):
-                        tags = db.split_tags(tags)
-                    if not ids or not tags:
-                        return self._error("Изберете снимки и въведете таг")
-                    (db.add_tags if path.endswith("add") else db.remove_tags)(conn, ids, tags)
-                    kick(full=False, delay=3)  # learn from the new hand-made tags
-                    return self._json({"ok": True, "tags": db.tags_for(conn, ids)})
-                if path == "/api/tags/confirm":
-                    ids = [int(i) for i in body.get("ids", [])]
-                    if not ids:
-                        return self._error("Изберете снимки")
-                    db.confirm_auto(conn, ids, body.get("tags") or None)
+                if path in ("/api/tags/add", "/api/tags/remove", "/api/tags/confirm", "/api/tags/unconfirm"):
+                    ids, tags = self._ids(conn, body), self._tag_list(body)
+                    if not tags and path != "/api/tags/confirm":  # confirming without a tag is for all of them
+                        raise Problem("Въведете таг")
+                    label, act = {
+                        "/api/tags/add": ("добавяне", db.add_tags),
+                        "/api/tags/remove": ("махане", db.remove_tags),
+                        "/api/tags/confirm": ("потвърждаване", db.confirm_auto),
+                        "/api/tags/unconfirm": ("връщане за преглед", db.unconfirm_auto),
+                    }[path]
+                    return self._changed(conn, f"{label}: {', '.join(tags)}" if tags else label, ids, tags or None,
+                                         lambda: act(conn, ids, tags))
+                if path == "/api/tags/rename":
+                    old, new = " ".join(self._words(body, "old").split()).lower(), db.normalize_tag(self._words(body, "new"))
+                    if not old or not new:
+                        raise Problem("Въведете ново име")
+                    return self._changed(conn, f"преименуване на {old}", None, [old, new], lambda: db.rename_tag(conn, old, new))
+                if path == "/api/tags/delete":
+                    name = " ".join(self._words(body, "tag").split()).lower()
+                    if not name:
+                        raise Problem("Изберете таг")
+                    return self._changed(conn, f"изтриване на {name}", None, [name], lambda: db.delete_tag(conn, name))
+                if path == "/api/undo":
+                    try:
+                        done = session.undo.run(conn, None if body.get("id") is None else self._number(body["id"]))
+                    except ValueError as e:
+                        raise Problem(str(e)) from None
                     kick(full=False, delay=3)
-                    return self._json({"ok": True, "tags": db.tags_for(conn, ids)})
-                if path == "/api/tags/unconfirm":
-                    ids = [int(i) for i in body.get("ids", [])]
-                    tags = body.get("tags") or []
-                    if not ids or not tags:
-                        return self._error("Изберете снимки и таг")
-                    db.unconfirm_auto(conn, ids, tags)
-                    kick(full=False, delay=3)
-                    return self._json({"ok": True, "tags": db.tags_for(conn, ids)})
+                    return self._json({"ok": True, **done, "tags": {} if done["global"] else db.tags_for(conn, done["ids"])})
+                if path == "/api/backups":
+                    backup.make(conn, db_path)
+                    return self._json({"ok": True, "copies": backup.copies(db_path)})
                 if path == "/api/rotate":
-                    ids = [int(i) for i in body.get("ids", [])]
-                    if not ids:
-                        return self._error("Изберете снимки")
-                    rotation = db.rotate(conn, ids, int(body.get("degrees", 90)))
+                    ids = self._ids(conn, body)
+                    rotation = db.rotate(conn, ids, self._number(body.get("degrees", 90), "ъгъл", -360))
                     kick(full=True, delay=2)  # recognise again, after a burst of turns
                     return self._json({"ok": True, "rotation": rotation})
-                if path == "/api/tags/rename":
-                    db.rename_tag(conn, body.get("old", ""), body.get("new", ""))
-                    kick(full=False)
-                    return self._json({"ok": True})
                 if path == "/api/roots":
                     try:
-                        root = db.add_root(conn, body.get("path", ""))
+                        if not self._words(body, "path").strip():
+                            raise Problem("Напишете пътя до папката")
+                        root = db.add_root(conn, body["path"])
                         with session.scan_lock:
                             stats = db.scan_root(conn, root)
                     except ValueError as e:
@@ -358,7 +491,7 @@ def make_handler(db_path: Path, thumbs: Path, session: Session):
                     kick(full=True)
                     return self._json({"ok": True, "root": root, "stats": stats})
                 if path == "/api/roots/remove":
-                    db.remove_root(conn, body.get("path", ""))
+                    db.remove_root(conn, self._words(body, "path"))
                     if body.get("path") == session.folder:
                         session.folder = ""  # back to the start screen
                     kick(full=False)
@@ -369,6 +502,7 @@ def make_handler(db_path: Path, thumbs: Path, session: Session):
                             stats = db.scan_root(conn, session.folder) if session.folder else db.scan_all(conn)
                     except ValueError as e:
                         return self._error(str(e))
+                    session.skipped = stats["skipped"]
                     stats["texts"] = ocr.sync_files(conn)
                     kick(full=True)
                     return self._json({"ok": True, "stats": stats})
@@ -381,10 +515,7 @@ def make_handler(db_path: Path, thumbs: Path, session: Session):
                         return self._error(why)
                     if tagger is None or not tagger.ok:
                         return self._error("Фоновата обработка е изключена. Пуснете галерията без --no-auto.")
-                    ids = [int(i) for i in body.get("ids", [])]
-                    if not ids:
-                        return self._error("Изберете снимки")
-                    ocr.request(conn, ids)
+                    ocr.request(conn, self._ids(conn, body))
                     kick(full=False)
                     return self._json({"ok": True})
                 if path.startswith("/api/text/") and path[len("/api/text/"):].isdigit():
@@ -400,37 +531,49 @@ def make_handler(db_path: Path, thumbs: Path, session: Session):
                     kick(full=False, delay=3)  # the text tags follow the new text
                     return self._json({"ok": True, **result})
                 if path.startswith("/api/verify/") and path[len("/api/verify/"):].isdigit():
+                    if db.get_settings(conn)["opus_enabled"] != "1":
+                        raise Problem("Проверката с Opus е изключена. Включва се от Настройки, раздел Текст.", HTTPStatus.FORBIDDEN)
                     try:
                         job = verify.start(conn, int(path[len("/api/verify/"):]), db_path)
                     except ValueError as e:
                         return self._error(str(e))
                     return self._json({"ok": True, "verify": job})
+                if path.startswith("/api/text-previous/") and path[len("/api/text-previous/"):].isdigit():
+                    try:
+                        verify.put_back(conn, int(path[len("/api/text-previous/"):]), db_path)
+                    except ValueError as e:
+                        raise Problem(str(e)) from None
+                    kick(full=False, delay=3)
+                    return self._json({"ok": True})
                 if path == "/api/rules":
                     try:
-                        ocr.set_rule(conn, body.get("words", ""), body.get("tag", ""), body.get("id"))
+                        ocr.set_rule(conn, self._words(body, "words"), self._words(body, "tag"), body.get("id") and self._number(body["id"]))
                     except ValueError as e:
                         return self._error(str(e))
                     kick(full=False)
                     return self._json({"ok": True, "rules": ocr.rules(conn)})
                 if path == "/api/rules/remove":
-                    ocr.delete_rule(conn, body.get("id", 0))
+                    ocr.delete_rule(conn, self._number(body.get("id", 0)))
                     kick(full=False)
                     return self._json({"ok": True, "rules": ocr.rules(conn)})
                 if path == "/api/settings":
-                    db.set_settings(conn, body)
+                    try:
+                        db.set_settings(conn, body)
+                    except ValueError as e:
+                        raise Problem(str(e)) from None
                     if "texts_dir" in body:
                         ocr.sync_files(conn)
                     kick(full=True)
                     return self._json({"ok": True, "settings": db.get_settings(conn)})
                 if path == "/api/vocab":
                     try:
-                        db.set_vocab(conn, body.get("tag", ""), body.get("prompt", ""), bool(body.get("enabled", True)))
+                        db.set_vocab(conn, self._words(body, "tag"), self._words(body, "prompt"), bool(body.get("enabled", True)))
                     except ValueError as e:
                         return self._error(str(e))
                     kick(full=False)
                     return self._json({"ok": True, "vocab": db.vocab(conn)})
                 if path == "/api/vocab/remove":
-                    db.delete_vocab(conn, body.get("tag", ""))
+                    db.delete_vocab(conn, self._words(body, "tag"))
                     kick(full=False)
                     return self._json({"ok": True, "vocab": db.vocab(conn)})
             finally:

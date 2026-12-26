@@ -63,6 +63,29 @@ def running() -> bool:
         return any(j["state"] == "running" for j in _jobs.values())
 
 
+def previous_file(db_path: Path, image_path: str) -> Path:
+    """Where the text from before the last check is kept."""
+    return ocr.text_file(Path(db_path).parent / "texts-previous", image_path)
+
+
+def put_back(conn, image_id: int, db_path: Path) -> None:
+    """Swap the text with the one from before the check. Doing it again swaps them back."""
+    img = db.get_image(conn, image_id)
+    if img is None:
+        raise ValueError("Няма такава снимка")
+    old, md = previous_file(db_path, img["path"]), ocr.text_file(ocr.texts_root(conn), img["path"])
+    if not old.is_file() or not md.is_file():
+        raise ValueError("Няма запазен предишен текст")
+    if (status(image_id) or {}).get("state") == "running":
+        raise ValueError("Изчакайте да свърши проверката с Opus")
+    before, now = old.read_bytes(), md.read_bytes()
+    for path, data in ((old, now), (md, before)):
+        tmp = path.with_suffix(".tmp")
+        tmp.write_bytes(data)
+        os.replace(tmp, path)
+    ocr._load_file(conn, img, md)
+
+
 def _halves(src: str, rotation: int, work: Path) -> list[Path]:
     work.mkdir(parents=True, exist_ok=True)
     stem = f"{Path(src).stem}_{rotation}"
@@ -111,6 +134,9 @@ def _run(src: str, rotation: int, md: Path, work: Path, image_id: int, db_path: 
         part1, part2 = _halves(src, rotation, work)
         prompt = PROMPT.format(md=md, part1=part1, part2=part2)
         before = md.stat().st_mtime
+        old = previous_file(db_path, src)
+        old.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(md, old)
         r = subprocess.run(
             # the prompt goes on stdin: --add-dir takes several values and would swallow it
             ["claude", "-p", "--model", MODEL, "--allowedTools", "Read,Edit",

@@ -9,8 +9,10 @@ from __future__ import annotations
 import argparse
 import errno
 import http.client
+import ipaddress
 import json
 import os
+import sqlite3
 import sys
 import threading
 import traceback
@@ -21,8 +23,19 @@ from pathlib import Path
 from . import window
 
 ROOT = Path(__file__).resolve().parent.parent
-# Next to the code: the model alone is 1.5 GB, and /data has room while /home does not.
-DEFAULT_DATA = Path(os.environ.get("GALLERY_DATA", ROOT / "data"))
+
+
+def default_data(root: Path = ROOT) -> Path:
+    """Where the data is when nobody says: in the home folder, so that deleting the
+    program does not delete the tags. A data folder next to the code, as older
+    versions made it, is used as before."""
+    if chosen := os.environ.get("GALLERY_DATA"):
+        return Path(chosen)
+    old = root / "data"
+    return old if old.is_dir() else Path.home() / ".local" / "share" / window.APP_ID / "data"
+
+
+DEFAULT_DATA = default_data()
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -32,8 +45,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     p.add_argument("folders", nargs="*", help="папка със снимки, която да се отвори. Още папки само се добавят в списъка")
     p.add_argument("--data", type=Path, default=DEFAULT_DATA, help=f"къде се пазят базата и миниатюрите (по подразбиране {DEFAULT_DATA})")
-    p.add_argument("--host", default="127.0.0.1")
-    p.add_argument("--port", type=int, default=8765)
+    p.add_argument("--host", default="127.0.0.1", help="адрес, на който работи. Друг освен 127.0.0.1 отваря снимките към мрежата без парола")
+    p.add_argument("--port", type=int, default=8765, help="порт. Ако е зает, се опитват следващите 20")
     p.add_argument("--no-browser", action="store_true", help="не отваряй прозорец и работи до Ctrl+C")
     p.add_argument("--no-scan", action="store_true", help="не пресканирай познатите папки при отваряне")
     p.add_argument("--no-auto", action="store_true", help="без автоматично тагване")
@@ -94,7 +107,10 @@ def _run(args) -> int:
             print("Добавена папка:", db.add_root(conn, folder))
         except ValueError as e:
             print(e, file=sys.stderr)
+    backup_error = _safety_copy(conn, db_path)
     conn.close()
+    if not _is_local(args.host):
+        print(f"Внимание: с --host {args.host} всеки в мрежата може да вижда снимките и да променя таговете, без парола.", file=sys.stderr)
 
     tagger = None
     if not args.no_auto:
@@ -102,6 +118,7 @@ def _run(args) -> int:
 
         tagger = AutoTagger(db_path, args.data / "models", args.model)
     session = Session(db_path, tagger, rescan=not args.no_scan, log=window.log)
+    session.backup_error = backup_error
 
     httpd = None
     for port in range(args.port, args.port + 20):
@@ -145,6 +162,27 @@ def _run(args) -> int:
         if tagger:
             tagger.stop()
     return 0
+
+
+def _is_local(host: str) -> bool:
+    try:
+        return host == "localhost" or ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _safety_copy(conn, db_path: Path) -> str:
+    """The copy at the start. Without it the gallery still opens, but says so."""
+    from . import backup
+
+    try:
+        backup.at_start(conn, db_path)
+        return ""
+    except (OSError, sqlite3.Error) as e:
+        window.log(traceback.format_exc())
+        text = f"Резервното копие на таговете не можа да се направи: {_reason(e)}"
+        print(text, file=sys.stderr)
+        return text
 
 
 def _show(url: str, session, args) -> None:
@@ -221,6 +259,7 @@ def _tag_only(args) -> int:
 
     args.data.mkdir(parents=True, exist_ok=True)
     conn = db.connect(args.data / "gallery.db")
+    _safety_copy(conn, args.data / "gallery.db")
     for folder in args.folders:
         try:
             print("Добавена папка:", db.add_root(conn, folder))

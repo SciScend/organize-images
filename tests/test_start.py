@@ -40,7 +40,8 @@ def wait_for(what, seconds=10):
 
 
 def ask(url, body=None, **headers):
-    req = urllib.request.Request(url, data=None if body is None else json.dumps(body).encode(), headers=headers)
+    req = urllib.request.Request(url, data=None if body is None else json.dumps(body).encode(),
+                                 headers={"Content-Type": "application/json", **headers})
     with urllib.request.urlopen(req, timeout=10) as r:
         return json.loads(r.read())
 
@@ -246,7 +247,8 @@ class SessionTest(Folders):
 
         def status(method, path, headers):
             c = http.client.HTTPConnection(host, timeout=10)
-            c.request(method, path, body=json.dumps({"path": str(self.b)}) if method == "POST" else None, headers=headers)
+            c.request(method, path, body=json.dumps({"path": str(self.b)}) if method == "POST" else None,
+                      headers={"Content-Type": "application/json", **headers})
             code = c.getresponse().status
             c.close()
             return code
