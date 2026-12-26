@@ -189,6 +189,16 @@ def make_handler(db_path: Path, thumbs: Path, session: Session):
                 raise Problem("Невалидни данни")
             return list(dict.fromkeys(t for t in map(db.normalize_tag, tags) if t))
 
+        def _tag_names(self, body: dict) -> list[str]:
+            """Tags that exist, by the names they have, for an action on whole tags."""
+            names = body.get("tags") if "tags" in body else [self._words(body, "tag")]
+            if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+                raise Problem("Невалидни данни")
+            names = list(dict.fromkeys(n for n in (" ".join(n.split()).lower() for n in names) if n))
+            if not names:
+                raise Problem("Изберете таг")
+            return names
+
         def _conn(self):
             return db.connect(db_path)
 
@@ -375,6 +385,8 @@ def make_handler(db_path: Path, thumbs: Path, session: Session):
                     return self._json(db.tag_counts(conn, session.folder, kind))
                 if url.path == "/api/tags/all":
                     return self._json(db.all_tags(conn))
+                if url.path == "/api/tags/photos":
+                    return self._json(db.tag_photos(conn, qs.get("tag", "")))
                 if url.path == "/api/backups":
                     return self._json({"copies": backup.copies(db_path), "folder": str(backup.folder(db_path)), "error": session.backup_error})
                 if url.path == "/api/export":
@@ -483,11 +495,17 @@ def make_handler(db_path: Path, thumbs: Path, session: Session):
                     if not old or not new:
                         raise Problem("Въведете ново име")
                     return self._changed(conn, f"преименуване на {old}", None, [old, new], lambda: db.rename_tag(conn, old, new))
+                if path == "/api/tags/affected":  # asked before a merge or a delete
+                    return self._json(db.affected(conn, self._tag_names(body)))
+                if path == "/api/tags/merge":
+                    names, into = self._tag_names(body), db.normalize_tag(self._words(body, "into"))
+                    if not into:
+                        raise Problem("Въведете име")
+                    return self._changed(conn, f"сливане в {into}", None, list(dict.fromkeys([*names, into])), lambda: db.merge_tags(conn, names, into))
                 if path == "/api/tags/delete":
-                    name = " ".join(self._words(body, "tag").split()).lower()
-                    if not name:
-                        raise Problem("Изберете таг")
-                    return self._changed(conn, f"изтриване на {name}", None, [name], lambda: db.delete_tag(conn, name))
+                    names = self._tag_names(body)
+                    label = names[0] if len(names) == 1 else f"{len(names)} тага"
+                    return self._changed(conn, f"изтриване на {label}", None, names, lambda: db.delete_tags(conn, names))
                 if path == "/api/undo":
                     try:
                         done = session.undo.run(conn, None if body.get("id") is None else self._number(body["id"]))

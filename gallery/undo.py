@@ -109,5 +109,6 @@ class Undo:
             conn.execute(f"DELETE FROM vocab WHERE tag IN ({marks})", tags)
             conn.executemany("INSERT INTO vocab(tag, prompt, enabled) VALUES (?, ?, ?)", step["vocab"])
             conn.execute(f"DELETE FROM text_rules WHERE tag IN ({marks})", tags)
-            conn.executemany("INSERT INTO text_rules(id, words, tag) VALUES (?, ?, ?)", step["rules"])
+            # a rule added since then may have taken the number
+            conn.executemany("INSERT INTO text_rules(id, words, tag) VALUES ((SELECT ?1 WHERE NOT EXISTS (SELECT 1 FROM text_rules WHERE id = ?1)), ?2, ?3)", step["rules"])
         conn.executemany("INSERT OR REPLACE INTO tag_alias(name, tag) VALUES (?, ?)", step["alias"])

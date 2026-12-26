@@ -364,11 +364,16 @@ def remove_tags(conn: sqlite3.Connection, image_ids: list[int], tags: list[str])
 
 def rename_tag(conn: sqlite3.Connection, old: str, new: str) -> None:
     """Rename a tag; if the new name already exists, the two are merged."""
-    old, new = " ".join(old.split()).lower(), normalize_tag(new)
-    if not old or not new or old == new:
-        return
+    merge_tags(conn, [" ".join(old.split()).lower()], new)
+
+
+def merge_tags(conn: sqlite3.Connection, names: list[str], into: str) -> None:
+    """All these tags become one, which may be one of them, another tag or a new name."""
+    into = normalize_tag(into)
     with conn:
-        _rename(conn, old, new)
+        for old in names:
+            if old and into and old != into:
+                _rename(conn, old, into)
 
 
 def _rename(conn: sqlite3.Connection, old: str, new: str) -> None:
@@ -401,28 +406,66 @@ def _rename(conn: sqlite3.Connection, old: str, new: str) -> None:
 
 
 def delete_tag(conn: sqlite3.Connection, name: str) -> int:
-    """Take a tag off all photos. It is not suggested again: its rules go, its word in the
-    vocabulary is switched off, and a folder or a .md file with this name gives no tag."""
-    name = " ".join(name.split()).lower()
-    row = conn.execute("SELECT id FROM tags WHERE name = ?", (name,)).fetchone()
-    if not row:
-        return 0
+    return delete_tags(conn, [name])
+
+
+def delete_tags(conn: sqlite3.Connection, names: list[str]) -> int:
+    """Take these tags off all photos. They are not suggested again: their rules go, their words in
+    the vocabulary are switched off, and a folder or a .md file with such a name gives no tag."""
+    n = 0
     with conn:
-        conn.execute("INSERT OR IGNORE INTO rejected(image_id, tag_id) SELECT image_id, tag_id FROM image_tags WHERE tag_id = ?", (row[0],))
-        n = conn.execute("DELETE FROM image_tags WHERE tag_id = ?", (row[0],)).rowcount
-        conn.execute("UPDATE vocab SET enabled = 0 WHERE tag = ?", (name,))
-        conn.execute("DELETE FROM text_rules WHERE tag = ?", (name,))
-        conn.execute("UPDATE tag_alias SET tag = '' WHERE tag = ?", (name,))
-        conn.execute("INSERT OR REPLACE INTO tag_alias(name, tag) VALUES (?, '')", (normalize_tag(name),))
+        for name in (" ".join(name.split()).lower() for name in names):
+            row = conn.execute("SELECT id FROM tags WHERE name = ?", (name,)).fetchone()
+            if not row:
+                continue
+            conn.execute("INSERT OR IGNORE INTO rejected(image_id, tag_id) SELECT image_id, tag_id FROM image_tags WHERE tag_id = ?", (row[0],))
+            n += conn.execute("DELETE FROM image_tags WHERE tag_id = ?", (row[0],)).rowcount
+            conn.execute("UPDATE vocab SET enabled = 0 WHERE tag = ?", (name,))
+            conn.execute("DELETE FROM text_rules WHERE tag = ?", (name,))
+            conn.execute("UPDATE tag_alias SET tag = '' WHERE tag = ?", (name,))
+            conn.execute("INSERT OR REPLACE INTO tag_alias(name, tag) VALUES (?, '')", (normalize_tag(name),))
     return n
 
 
-def all_tags(conn: sqlite3.Connection) -> list[dict]:
-    """Every tag that is on a photo in any folder, for putting the tags in order."""
-    return [{"name": r[0], "count": r[1], "auto": r[2], "rules": r[3], "vocab": bool(r[4])} for r in conn.execute(
-        "SELECT t.name, COUNT(*), SUM(it.source != 'manual'), "
-        "(SELECT COUNT(*) FROM text_rules WHERE tag = t.name), (SELECT COUNT(*) FROM vocab WHERE tag = t.name AND enabled = 1) "
-        "FROM tags t JOIN image_tags it ON it.tag_id = t.id GROUP BY t.id ORDER BY t.name")]
+_NEWEST = "COALESCE(i.taken, datetime(i.mtime, 'unixepoch')) DESC, i.path"
+
+
+def all_tags(conn: sqlite3.Connection, thumbs: int = 4) -> list[dict]:
+    """Every tag that is on a photo in any folder, for putting the tags in order. `gone` of its photos
+    are not there now. `new`: Opus made it up and the user has not used the name yet. `thumbs` are the
+    first few photos, the ones that wait for an answer before the others."""
+    out = {r[0]: {"name": r[1], "count": r[2], "auto": r[3], "gone": r[4], "rules": r[5], "vocab": bool(r[6]), "new": bool(r[7]), "thumbs": []}
+           for r in conn.execute(
+        "SELECT t.id, t.name, COUNT(*), SUM(it.source != 'manual'), SUM(i.missing), "
+        "(SELECT COUNT(*) FROM text_rules WHERE tag = t.name), (SELECT COUNT(*) FROM vocab WHERE tag = t.name AND enabled = 1), "
+        "SUM(it.source != 'file') = 0 AND MAX(COALESCE(o.tags_by, '') LIKE 'opus%') "
+        "AND t.name NOT IN (SELECT tag FROM vocab UNION SELECT tag FROM text_rules UNION SELECT tag FROM tag_alias) "
+        "FROM tags t JOIN image_tags it ON it.tag_id = t.id JOIN images i ON i.id = it.image_id "
+        "LEFT JOIN ocr o ON o.image_id = it.image_id AND it.source = 'file' GROUP BY t.id ORDER BY t.name")}
+    for r in conn.execute(
+        "SELECT tag_id, id, mtime, rotation FROM (SELECT it.tag_id, i.id, i.mtime, i.rotation, "
+        f"ROW_NUMBER() OVER (PARTITION BY it.tag_id ORDER BY it.source = 'manual', {_NEWEST}) AS n "
+        "FROM image_tags it JOIN images i ON i.id = it.image_id WHERE i.missing = 0) WHERE n <= ? ORDER BY tag_id, n", (thumbs,)):
+        out[r[0]]["thumbs"].append({"id": r[1], "v": int(r[2]), "rotation": r[3]})
+    return list(out.values())
+
+
+def tag_photos(conn: sqlite3.Connection, name: str) -> list[dict]:
+    """Every photo with this tag, in any folder, and why it has it. The suggestions come first."""
+    return [{"id": r["id"], "name": r["name"], "path": r["path"], "width": r["width"], "height": r["height"],
+             "rotation": r["rotation"], "v": int(r["mtime"]), "auto": r["source"] != "manual", "confirmed": r["was"] is not None,
+             "info": {"source": r["was"] or r["source"], "score": r["score"], "note": r["note"]}}
+            for r in conn.execute(
+        "SELECT i.id, i.name, i.path, i.width, i.height, i.rotation, i.mtime, it.source, it.score, it.note, it.was FROM image_tags it "
+        "JOIN tags t ON t.id = it.tag_id JOIN images i ON i.id = it.image_id "
+        f"WHERE t.name = ? AND i.missing = 0 ORDER BY it.source = 'manual', {_NEWEST}", (name,))]
+
+
+def affected(conn: sqlite3.Connection, names: list[str]) -> dict[str, int]:
+    """How many photos have any of these tags, and on how many of them one is set or confirmed by the user."""
+    return dict(conn.execute(
+        "SELECT COUNT(DISTINCT it.image_id) AS photos, COUNT(DISTINCT CASE it.source WHEN 'manual' THEN it.image_id END) AS manual "
+        "FROM image_tags it JOIN tags t ON t.id = it.tag_id WHERE t.name IN (SELECT value FROM json_each(?))", (json.dumps(names),)).fetchone())
 
 
 def tag_counts(conn: sqlite3.Connection, folder: str = "", kind: str = "") -> list[dict]:
