@@ -1,7 +1,7 @@
 // The gallery screen: list of photos, views, tags and folders at the side, selected photos.
 import { $, api, btn, busy, dialog, el, emptyState, fail, folderNames, icon, keepFocus, number, percent, photos, placeOf, plural, sourceText, splitTags, store, tag, toast } from "/static/ui.js";
-import { openViewer, renderViewer, renderViewerKind, renderViewerTags, textDirty } from "/static/viewer.js";
-import { pollSoon } from "/static/status.js";
+import { openViewer, renderViewer, renderViewerCopies, renderViewerKind, renderViewerTags, textDirty } from "/static/viewer.js";
+import { finding, pollSoon } from "/static/status.js";
 
 const PAGE = 200, BIG_PAGE = 1000;
 const TAGS_ON_CARD = 5;
@@ -11,11 +11,13 @@ export const state = {
   screen: "",   // "tags" while the tags are put in order (tags.js) over the photos
   suggest: "",  // the tag of the review by tag
   like: null,   // the photo whose similar ones are shown
+  guest: null,  // an opened copy of a photo that is not in the list itself; viewIndex stays on the photo in the list
+  news: null,   // how much the search for duplicates had found when the list was loaded
   touched: new Set(),  // photos changed since the list was loaded; they may not be in it any more
 };
 const cards = new Map();     // photo id -> its element, only for the photos near the visible part
 const expanded = new Set();  // photos that show all their tags
-const VIEWS = { "": "Всички снимки", untagged: "Без тагове", review: "За преглед", check_text: "Текст за проверка" };
+const VIEWS = { "": "Всички снимки", untagged: "Без тагове", review: "За преглед", check_text: "Текст за проверка", duplicates: "Дублирани" };
 const KIND = { photo: "Снимки", document: "Документи", other: "Други" };
 const NONE_OF_KIND = { photo: ["image", "Тук няма обикновени снимки"], document: ["file-text", "Тук няма документи"],
   other: ["shapes", "Тук няма други изображения", "Тук идват картички, плакати, карти, схеми и екрани с малко текст. "] };
@@ -60,7 +62,7 @@ export async function loadMore(fresh = false, limit = PAGE) {
       news = data.items.filter((it) => !state.byId.has(it.id));
       at += data.items.length;
     } while (!news.length && data.items.length && at < data.total);
-    if (fresh) { clearGrid(); state.marks = data.marks; }
+    if (fresh) { clearGrid(); state.marks = data.marks; state.news = data.news; }
     for (const it of news) {
       it.index = state.items.length;
       state.items.push(it); state.byId.set(it.id, it);
@@ -108,6 +110,8 @@ export function renderCount() {
   else if (state.view === "untagged") showEmpty({ icon: "tag", title: "Всички снимки имат тагове", actions: [all] });
   else if (state.view === "review") showEmpty({ icon: "list-checks", title: "Няма предложения за преглед", text: "Новите предложения ще се появят тук.", actions: [all] });
   else if (state.view === "check_text") showEmpty({ icon: "file-text", title: "Няма текст за проверка", text: "Тук идват текстовете, които са отбелязани за проверка.", actions: [all] });
+  else if (state.view === "duplicates") showEmpty({ icon: "copy", title: "Няма дублирани файлове",
+    text: finding() ? "Файловете още се сравняват. Каквото се намери, ще се появи тук." : "Тук идват файловете с напълно еднакво съдържание, които са на повече от едно място в отворените папки.", actions: [all] });
   else if (state.kind) showEmpty({ icon: NONE_OF_KIND[state.kind][0], title: NONE_OF_KIND[state.kind][1],
     text: (NONE_OF_KIND[state.kind][2] || "") + "Видът се познава автоматично, а от отворената снимка се сменя ръчно.", actions: [all] });
   else showEmpty({ icon: "images", title: several() ? "В папките няма снимки" : "В папката няма снимки", text: "Сложете снимки там и пресканирайте, или отворете друга папка.",
@@ -224,6 +228,9 @@ export const thumbUrl = (it) => `/thumb/${it.id}${version(it)}`;
 export const imageUrl = (it) => `/image/${it.id}${version(it)}`;
 export const sizeOf = (it) => (it.rotation % 180 ? [it.height, it.width] : [it.width, it.height]);
 
+const copiesText = (it) => plural(it.copies, "копие", "копия");
+// the objects of the page for one photo: in the list, among the selected ones, and opened from its copy
+const same = (id) => new Set([state.byId.get(+id), state.selected.get(+id), state.guest?.id === +id ? state.guest : null].filter(Boolean));
 function card(it) {
   const sel = state.selected.has(it.id);
   const [w, h] = sizeOf(it);
@@ -231,10 +238,11 @@ function card(it) {
   img.onerror = () => img.replaceWith(el("span", { className: "broken" }, icon("image-off"), "Файлът не може да се прочете"));
   img.src = thumbUrl(it);
   const open = el("button", { type: "button", className: "open", "data-key": "open:", title: it.path,
-    "aria-label": `${it.name}. ${it.tags.length ? `Тагове: ${it.tags.join(", ")}` : "Без тагове"}` }, img);
+    "aria-label": `${it.name}. ${it.copies ? `${copiesText(it)}. ` : ""}${it.tags.length ? `Тагове: ${it.tags.join(", ")}` : "Без тагове"}` }, img);
   const check = el("button", { type: "button", className: "check", role: "checkbox", "aria-checked": String(sel), "data-key": "check:",
     title: "Избери (Интервал). С Shift избира поредица.", "aria-label": `Избери ${it.name}` }, icon("check", "s"));
-  const fit = el("div", { className: "fit " + (w / h >= (roomy() ? 4 / 3 : 1) ? "wide" : "tall") }, open, check);
+  const fit = el("div", { className: "fit " + (w / h >= (roomy() ? 4 / 3 : 1) ? "wide" : "tall") }, open, check,
+    it.copies ? el("span", { className: "copies", "aria-hidden": "true" }, icon("copy", "s"), copiesText(it)) : null);
   fit.style.aspectRatio = `${w} / ${h}`;
   const c = el("div", { className: "card" + (sel ? " sel" : ""), role: "listitem", "aria-posinset": it.index + 1, "aria-setsize": state.total },
     el("div", { className: "ph" }, fit),
@@ -439,7 +447,7 @@ export async function changeKind(ids, kind) {
 function applyKinds(kinds) {
   for (const [id, k] of Object.entries(kinds)) {
     state.touched.add(+id);
-    for (const it of new Set([state.byId.get(+id), state.selected.get(+id)])) if (it) Object.assign(it, k);
+    for (const it of same(id)) Object.assign(it, k);
   }
   if (state.viewIndex >= 0) renderViewerKind();
   loadTags().catch(() => {});
@@ -448,7 +456,7 @@ function applyKinds(kinds) {
 function applyTags(tags) {
   for (const [id, t] of Object.entries(tags)) {
     state.touched.add(+id);
-    for (const it of new Set([state.byId.get(+id), state.selected.get(+id)])) if (it) { Object.assign(it, t); refreshCard(it); }
+    for (const it of same(id)) { Object.assign(it, t); refreshCard(it); }
   }
   syncSelection();
   if (state.viewIndex >= 0) renderViewerTags();
@@ -470,7 +478,7 @@ export async function rotate(ids, degrees) {
   try {
     const { rotation } = await api("/api/rotate", { ids, degrees });
     for (const [id, r] of Object.entries(rotation)) {
-      for (const it of new Set([state.byId.get(+id), state.selected.get(+id)])) if (it) { it.rotation = r; refreshCard(it); }
+      for (const it of same(id)) { it.rotation = r; refreshCard(it); }
     }
     if (state.viewIndex >= 0) renderViewer();
     if (ids.length > 1) toast(`Завъртяни са ${photos(ids.length)}`);
@@ -489,22 +497,29 @@ export async function requestOcr(ids) {
 export async function refreshLoaded() {
   if (!state.items.length) return reload();
   const id = state.reqId, n = state.items.length;
-  let total = state.total;
+  let total = state.total, news = null;
   for (let at = 0; at < n; at += BIG_PAGE) {
     const p = query(); p.set("offset", at); p.set("limit", Math.min(BIG_PAGE, n - at));
     const data = await api("/api/images?" + p);
     if (id !== state.reqId) return;
-    total = data.total;
+    total = data.total; news ??= data.news;
     for (const f of data.items) {
-      const it = state.byId.get(f.id);
-      const same = it && ["tags", "auto", "info", "confirmed", "kind", "kind_by"].every((k) => JSON.stringify(it[k]) === JSON.stringify(f[k]));
-      if (!it || same) continue;
-      Object.assign(it, { tags: f.tags, auto: f.auto, info: f.info, confirmed: f.confirmed, kind: f.kind, kind_by: f.kind_by }); refreshCard(it);
+      const it = state.byId.get(f.id), changed = it && ["tags", "auto", "info", "confirmed", "kind", "kind_by", "copies"].filter((k) => JSON.stringify(it[k]) !== JSON.stringify(f[k]));
+      if (!it || !changed.length) continue;
+      for (const k of changed) it[k] = f[k];
+      refreshCard(it);
     }
   }
+  state.news = news;
   if (total !== state.total) { state.total = total; renderCount(); }
   syncSelection();
-  if (state.viewIndex >= 0) renderViewerTags();
+  if (state.viewIndex >= 0) { renderViewerTags(); renderViewerCopies(); }
+}
+// The search for duplicates found more. The list of them is loaded again, unless the user is working in it.
+export async function foundDuplicates() {
+  await loadTags();
+  if (state.view === "duplicates" && !state.screen && state.viewIndex < 0 && !state.selected.size) return reload();
+  return refreshLoaded();
 }
 
 // ---------------------------------------------------------------- tags at the side

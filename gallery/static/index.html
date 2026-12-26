@@ -23,6 +23,7 @@
       <button type="button" class="item" data-view="untagged"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#tag"/></svg><span class="grow">Без тагове</span><span class="n" data-count="untagged"></span></button>
       <button type="button" class="item" data-view="review"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#list-checks"/></svg><span class="grow">За преглед</span><span class="n" data-count="review"></span></button>
       <button type="button" class="item" data-view="check_text"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#file-text"/></svg><span class="grow">Текст за проверка</span><span class="n" data-count="check_text"></span></button>
+      <button type="button" class="item" data-view="duplicates"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#copy"/></svg><span class="grow">Дублирани</span><span class="n" data-count="duplicates"></span></button>
       <button type="button" class="item" id="openTags"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#tags"/></svg><span class="grow">Управление на таговете</span></button>
     </nav>
     <section class="folders">
@@ -190,6 +191,11 @@
       <div class="sechead"><h3>Предложения</h3><button class="btn s" id="vConfirm" type="button" title="Потвърди всички предложения на тази снимка (C)"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#check-check"/></svg>Потвърди всички</button></div>
       <ul class="suggestions" id="vSuggestions"></ul>
       <p class="keys small muted"><kbd class="kbd">Y</kbd> да <kbd class="kbd">N</kbd> не <kbd class="kbd">C</kbd> да за всички</p>
+    </section>
+    <section class="vcopies" id="vCopies" aria-labelledby="vCopiesTitle" hidden>
+      <h3 id="vCopiesTitle">Дублиран файл</h3>
+      <p class="muted small" id="vCopiesText"></p>
+      <ul id="vCopiesList"></ul>
     </section>
     <section class="vkind">
       <h3 id="vKindTitle">Вид</h3>

@@ -3,11 +3,11 @@ import { $, api, ask, btn, el, fail, icon, keepFocus, note, number, splitTags, s
 import { changeKind, changeTags, focusPhoto, imageUrl, loadMore, photoTag, requestOcr, rotate, showSimilar, sizeOf, state, suggestionRows, thumbUrl } from "/static/gallery.js";
 import { ocrInfo, pollSoon } from "/static/status.js";
 
-const open = () => state.items[state.viewIndex];
+const open = () => state.guest || state.items[state.viewIndex];
 
 // ---------------------------------------------------------------- opening and moving
 export function openViewer(index) {
-  state.viewIndex = index; pick = 0; docMode = savedMode();
+  state.viewIndex = index; state.guest = null; pick = 0; docMode = savedMode();
   $("viewer").hidden = false; $("app").inert = true;
   renderViewer();
   $("viewer").focus();
@@ -16,15 +16,23 @@ export async function closeViewer() {
   if (!(await leaveText())) return;
   const last = state.viewIndex;
   $("viewer").hidden = true; $("viewer").classList.remove("doc"); $("app").inert = false;
-  state.viewIndex = -1; resetZoom(); $("vText").replaceChildren();
+  state.viewIndex = -1; state.guest = null; resetZoom(); $("vText").replaceChildren();
   focusPhoto(last);
 }
 async function step(d) {
   if (!(await leaveText())) return;
-  const i = state.viewIndex + d;
+  const i = state.viewIndex + (state.guest ? Math.max(0, d) : d);  // back from a copy is the photo in the list
   if (i >= state.items.length && !state.done) await loadMore();
   if (i < 0 || i >= state.items.length || state.viewIndex < 0) return;
-  state.viewIndex = i; pick = 0; renderViewer();
+  state.viewIndex = i; state.guest = null; pick = 0; renderViewer();
+}
+// Another copy of the opened file. It may be in the list, or left out of it by the search.
+async function openCopy(it) {
+  if (!(await leaveText())) return;
+  const listed = state.byId.get(it.id);
+  if (listed) state.viewIndex = listed.index;
+  state.guest = listed ? null : state.selected.get(it.id) || it;
+  pick = 0; renderViewer();
 }
 // The next photo with suggestions, also from the part of the list that is not loaded yet.
 async function nextToReview() {
@@ -39,7 +47,7 @@ async function nextToReview() {
   }
   if (i >= state.items.length) i = state.items.findIndex((it) => it.auto.length);  // some were left behind
   if (i < 0) { await closeViewer(); return toast("Всички предложения са прегледани"); }
-  state.viewIndex = i; pick = 0; renderViewer();
+  state.viewIndex = i; state.guest = null; pick = 0; renderViewer();
 }
 let slow;
 export function renderViewer() {
@@ -51,15 +59,16 @@ export function renderViewer() {
   }
   img.alt = it.name;
   $("vName").textContent = it.name; $("vName").title = it.path;
-  $("vPos").textContent = `${number(state.viewIndex + 1)} от ${number(state.total)}`;
+  $("vPos").textContent = state.guest ? "извън списъка" : `${number(state.viewIndex + 1)} от ${number(state.total)}`;
   const [w, h] = sizeOf(it);
   const line = (k, v) => v && [el("dt", {}, k), el("dd", {}, v)];
   $("vInfo").replaceChildren(...[line("Път", it.path), line("Размер", w && `${w} x ${h}`), line("Снимана", it.taken)].filter(Boolean).flat());
   $("vOpen").href = imageUrl(it);
-  $("vPrev").disabled = state.viewIndex === 0;
+  $("vPrev").disabled = state.viewIndex === 0 && !state.guest;
   $("vNext").disabled = state.viewIndex >= state.total - 1;
   renderViewerKind();
   renderViewerTags();
+  renderViewerCopies();
   renderViewerText();
   const next = state.items[state.viewIndex + 1]; if (next) new Image().src = imageUrl(next);  // load the neighbour ahead
 }
@@ -109,6 +118,27 @@ async function answer(action) {
   try {
     if (await changeTags(action === "remove" ? "remove" : "confirm", [it.id], tags) && open() === it && !it.auto.length && state.view === "review") await nextToReview();
   } finally { answering = false; }
+}
+
+// ---------------------------------------------------------------- copies of the file
+let copiesOf = null;  // the photo whose copies are listed
+export async function renderViewerCopies() {
+  const it = open();
+  if (!it) return;
+  if (!it.copies) { $("vCopies").hidden = true; copiesOf = null; return; }
+  if (copiesOf !== it.id) { $("vCopies").hidden = false; $("vCopiesText").textContent = ""; }
+  let list;
+  try { list = await api(`/api/copies?id=${it.id}`); }
+  catch (e) {
+    if (open() === it) { $("vCopiesText").textContent = `Копията не се заредиха. ${e.message}.`; $("vCopiesList").replaceChildren(); }
+    return;
+  }
+  if (open() !== it) return;  // moved on meanwhile
+  copiesOf = it.id;
+  $("vCopies").hidden = !list.length;
+  $("vCopiesText").textContent = list.length === 1 ? "Същият файл е и тук. Всяко копие има свои тагове." : `Същият файл е на още ${number(list.length)} места. Всяко копие има свои тагове.`;
+  keepFocus($("vCopiesList"), () => $("vCopiesList").replaceChildren(...list.map((c) => el("li", {},
+    el("button", { type: "button", title: "Отвори това копие", "data-key": `copy:${c.id}`, onclick: () => openCopy(c) }, icon("copy"), el("span", { className: "grow" }, c.path))))), () => $("viewer"));
 }
 
 // ---------------------------------------------------------------- kind
