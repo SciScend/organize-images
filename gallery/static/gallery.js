@@ -7,7 +7,7 @@ const PAGE = 200, BIG_PAGE = 1000;
 const TAGS_ON_CARD = 5;
 export const state = {
   items: [], byId: new Map(), total: 0, loading: false, done: false, failed: false, reqId: 0, listId: 0,
-  view: "", kind: store.get("kind") || "", selected: new Map(), lastClicked: null, viewIndex: -1, tags: [], folder: null, counts: {},
+  view: "", kind: store.get("kind") || "", selected: new Map(), lastClicked: null, viewIndex: -1, tags: [], folder: null, counts: {}, marks: [],
   touched: new Set(),  // photos changed since the list was loaded; they may not be in it any more
 };
 const cards = new Map();     // photo id -> its element, only for the photos near the visible part
@@ -49,7 +49,7 @@ export async function loadMore(fresh = false, limit = PAGE) {
       news = data.items.filter((it) => !state.byId.has(it.id));
       at += data.items.length;
     } while (!news.length && data.items.length && at < data.total);
-    if (fresh) clearGrid();
+    if (fresh) { clearGrid(); state.marks = data.marks; }
     for (const it of news) {
       it.index = state.items.length;
       state.items.push(it); state.byId.set(it.id, it);
@@ -429,8 +429,7 @@ export async function refreshLoaded() {
 }
 
 // ---------------------------------------------------------------- tags at the side
-const terms = () => ($("q").value.toLowerCase().match(/-?"[^"]+"|[^\s,]+/g) || []);
-export const searchWords = () => terms().filter((t) => !t.startsWith("-")).map((t) => t.replace(/"/g, "")).filter((t) => t.length > 1);
+const terms = () => ($("q").value.toLowerCase().match(/-?(?:[^\s",]+:)?"[^"]+"|[^\s,]+/g) || []);
 export const needle = (name) => (/[\s,]/.test(name) ? `"${name}"` : name);
 export async function loadTags() {
   const only = state.kind ? `?kind=${state.kind}` : "", asked = state.kind;

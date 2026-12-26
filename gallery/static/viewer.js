@@ -1,6 +1,6 @@
 // The opened photo: showing, zooming and turning it, its tags, and the text read from it.
 import { $, api, ask, btn, el, fail, icon, keepFocus, note, number, splitTags, store, toast } from "/static/ui.js";
-import { changeKind, changeTags, focusPhoto, imageUrl, loadMore, photoTag, requestOcr, rotate, searchWords, sizeOf, state, suggestionRows, thumbUrl } from "/static/gallery.js";
+import { changeKind, changeTags, focusPhoto, imageUrl, loadMore, photoTag, requestOcr, rotate, sizeOf, state, suggestionRows, thumbUrl } from "/static/gallery.js";
 import { ocrInfo, pollSoon } from "/static/status.js";
 
 const open = () => state.items[state.viewIndex];
@@ -153,9 +153,9 @@ async function saveText(id) {
   } catch (e) { fail(e); return false; }
 }
 function highlight(box, text) {
-  const words = searchWords();
-  if (!words.length) { box.append(text); return false; }
-  const re = new RegExp(`(${words.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})`, "giu");
+  // the server knows the Bulgarian endings and sends the same expressions it searched with
+  if (!state.marks.length) { box.append(text); return false; }
+  const re = new RegExp(`(${state.marks.join("|")})`, "giu");
   const parts = text.split(re);
   box.append(...parts.map((part, i) => (i % 2 ? el("mark", {}, part) : part)));
   return parts.length > 1;

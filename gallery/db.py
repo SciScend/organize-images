@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -107,8 +108,7 @@ CREATE TABLE IF NOT EXISTS settings (
 # so that it can be turned back into a suggestion.
 AUTO_SOURCES = ("auto", "folder", "text")
 
-# Common Bulgarian endings (articles, plurals) stripped when matching file paths,
-# so that "вилата" also finds a folder called "Вила".
+# Common Bulgarian endings (articles, plurals): "вилата" is a form of "вила".
 _BG_ENDINGS = ("ите", "ата", "ята", "ото", "ето", "ът", "ят", "та", "то", "те", "и", "а", "я", "е", "о")
 
 
@@ -453,15 +453,19 @@ def tags_for(conn: sqlite3.Connection, image_ids: list[int]) -> dict[int, dict]:
 
 # ---------------------------------------------------------------- search
 
-def parse_query(q: str) -> tuple[list[str], list[str]]:
-    """Return (include, exclude) terms. Supports "quoted phrases" and -negation."""
+FIELDS = ("таг", "папка", "година")
+
+
+def parse_query(q: str) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
+    """Return (include, exclude), each a list of (field, term). The field is '' for a plain term.
+    Supports "quoted phrases", -negation and таг:, папка:, година: before a term."""
     include, exclude = [], []
-    for m in re.finditer(r'(-?)"([^"]+)"|(-?)([^\s,]+)', q):
-        neg = m.group(1) or m.group(3)
-        term = normalize_tag(m.group(2) or m.group(4) or "")
+    fields = "|".join(FIELDS)
+    for m in re.finditer(rf'(-?)(?:({fields}):)?(?:"([^"]+)"|([^\s,]+))', q, re.I):
+        term = normalize_tag(m.group(3) or m.group(4) or "")
         if not term or term == "-":
             continue
-        (exclude if neg else include).append(term)
+        (exclude if m.group(1) else include).append(((m.group(2) or "").lower(), term))
     return include, exclude
 
 
@@ -472,21 +476,47 @@ def _stem(term: str) -> str:
     return term
 
 
-def term_matches_tag(term: str, tag: str) -> bool:
-    """Prefix match per word, tolerant to short Bulgarian endings.
+# what may follow the stem of a searched word: "вилата" also finds "вили" and "вилите", but not "вилица"
+_WORD_ENDINGS = "|".join((*_BG_ENDINGS, "овете", "ове", "ият", "ия", "s"))
+_LETTER = r"[^\W\d_]"
+_LONG = 6  # letters of a stem that is hardly ever a part of an unrelated word
 
-    "бойл" -> "бойлер", "вилата" -> "вила", "къща" -> "стара къща".
-    """
-    if tag.startswith(term):
-        return True
-    for word in [tag, *re.split(r"[\s\-_/]+", tag)]:
-        if not word:
-            continue
-        if word.startswith(term):
-            return True
-        if len(word) >= 3 and term.startswith(word) and len(term) - len(word) <= 3:
-            return True
-    return False
+
+def _search_stem(term: str) -> tuple[str, bool]:
+    """(stem, whether к and ц change places in it: "данък", "данъци")"""
+    stem = term
+    for end in ("овете", "ове", "s", *_BG_ENDINGS):
+        if term.endswith(end) and len(term) - len(end) >= 3:
+            stem = term[: -len(end)]
+            break
+    # not "улици" and "улика"
+    soft = len(stem) >= 4 and (stem.endswith("к") or stem.endswith("ц") and term.endswith(("и", "ите")))
+    return stem, soft and (stem[-2] != "и" or stem[-3] == "н")
+
+
+def term_pattern(term: str, letter: str = _LETTER) -> str:
+    """A regular expression for a searched term: at the start of a word, tolerant to Bulgarian endings.
+
+    "бойл" -> "бойлер", "вилата" -> "вила", "къща" -> "стара къща", "ток" -> "токът" but not "поток".
+    A term that begins with a digit or a sign is found anywhere, as in file names. A long one is too:
+    "снабдяване" -> "водоснабдяване".
+    letter: how the reader of the expression writes "any letter"; the page needs its own."""
+    def literal(text: str) -> str:
+        return r"\s+".join(re.sub(r"[\^$\\.*+?()\[\]{}|/]", r"\\\g<0>", part) for part in text.split())
+
+    if not re.match(_LETTER, term):
+        return literal(term)
+    stem, soft = _search_stem(term)
+    forms = [literal(term), f"{literal(stem)}(?:{_WORD_ENDINGS})?(?!{letter})"]
+    if soft:
+        other = f"к(?:{_WORD_ENDINGS})?" if stem[-1] == "ц" else "ци(?:те)?"
+        forms.append(f"{literal(stem[:-1])}{other}(?!{letter})")
+    start = "" if len(stem) >= _LONG else f"(?<!{letter})"
+    return f"{start}(?:{'|'.join(forms)})"
+
+
+def term_matches_tag(term: str, tag: str) -> bool:
+    return re.search(term_pattern(term), tag) is not None
 
 
 def search(
@@ -507,23 +537,36 @@ def search(
     here, params = _shown(folder, kind)
     where = ["i.missing = 0", here]
 
-    def term_clause(term: str) -> str:
-        ids = [str(r["id"]) for r in all_tags if term_matches_tag(term, r["name"])]
-        stem = _stem(term)
-        params.extend([f"%{stem}%"] * 2)
-        # the path and the text read from the photo (OCR) match the stem: "вилата" -> "Вила"
-        other = "pylower(i.path) LIKE ? OR i.id IN (SELECT image_id FROM ocr WHERE norm LIKE ?)"
-        if not ids:
-            return f"({other})"
-        return (
-            f"(i.id IN (SELECT image_id FROM image_tags WHERE tag_id IN ({','.join(ids)}))"
-            f" OR {other})"
-        )
+    paths: list[tuple[int, str]] = []
 
-    for term in include:
-        where.append(term_clause(term))
-    for term in exclude:
-        where.append("NOT " + term_clause(term))
+    def term_clause(field: str, term: str) -> str:
+        if field == "година":
+            params.append(term)
+            return "substr(COALESCE(i.taken, datetime(i.mtime, 'unixepoch')), 1, 4) = ?"
+        found = re.compile(term_pattern(term)).search
+        clauses = []
+        if field != "папка":
+            ids = [str(r["id"]) for r in all_tags if found(r["name"])]
+            if ids:
+                clauses.append(f"i.id IN (SELECT image_id FROM image_tags WHERE tag_id IN ({','.join(ids)}))")
+        if field != "таг":
+            # a plain search for the part that every form shares is fast and leaves few texts for the expression
+            stem, soft = _search_stem(term)
+            part = (stem[:-1] if soft else stem).split()[0] if re.match(_LETTER, term) else term.split()[0]
+            if not paths:
+                paths.extend((r[0], r[1].lower()) for r in conn.execute(f"SELECT i.id, i.path FROM images i WHERE i.missing = 0 AND {here}", _shown(folder, kind)[1]))
+            hits = [i for i, path in paths if part in path and found(os.path.dirname(path) if field else path)]
+            if not field:  # the text read from the photo (OCR)
+                hits += [r[0] for r in conn.execute("SELECT image_id, norm FROM ocr WHERE instr(norm, ?)", (part,)) if found(r[1])]
+            if hits:
+                clauses.append("i.id IN (SELECT value FROM json_each(?))")
+                params.append(json.dumps(hits))
+        return f"({' OR '.join(clauses) or '0'})"
+
+    for field, term in include:
+        where.append(term_clause(field, term))
+    for field, term in exclude:
+        where.append("NOT " + term_clause(field, term))
     if untagged:
         where.append("i.id NOT IN (SELECT image_id FROM image_tags)")
     if review:
@@ -565,7 +608,10 @@ def search(
         }
         for r in rows
     ]
-    return {"total": total, "items": items, "include": include, "exclude": exclude}
+    # what the page marks in the text of a photo; \\p{L} is JavaScript for any letter
+    marks = [term_pattern(term, r"\p{L}") for field, term in include if not field and len(term) > 1]
+    shown = lambda terms: [f"{field}:{term}" if field else term for field, term in terms]
+    return {"total": total, "items": items, "include": shown(include), "exclude": shown(exclude), "marks": marks}
 
 
 def view_counts(conn: sqlite3.Connection, folder: str = "", kind: str = "") -> dict[str, int]:
