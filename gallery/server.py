@@ -365,22 +365,25 @@ def make_handler(db_path: Path, thumbs: Path, session: Session):
             conn = self._conn()
             try:
                 if url.path == "/api/images":
-                    return self._json(
-                        db.search(
-                            conn,
-                            q=qs.get("q", ""),
-                            untagged=qs.get("untagged") == "1",
-                            review=qs.get("review") == "1",
-                            check_text=qs.get("check_text") == "1",
-                            sort=qs.get("sort", "newest"),
-                            offset=self._number(qs.get("offset", 0), "номер"),
-                            limit=min(self._number(qs.get("limit", 200), "брой"), 1000),
-                            folder=session.scope,
-                            kind=kind,
-                            suggest=qs.get("suggest", ""),
-                            among=autotag.similar(conn, self._number(qs["like"], "номер на снимка"), session.scope, kind) if qs.get("like") else None,
-                        )
+                    news = session.finder.status["news"]  # read first: what is found meanwhile is new to the page
+                    found = db.search(
+                        conn,
+                        q=qs.get("q", ""),
+                        untagged=qs.get("untagged") == "1",
+                        review=qs.get("review") == "1",
+                        check_text=qs.get("check_text") == "1",
+                        duplicates=qs.get("duplicates") == "1",
+                        sort=qs.get("sort", "newest"),
+                        offset=self._number(qs.get("offset", 0), "номер"),
+                        limit=min(self._number(qs.get("limit", 200), "брой"), 1000),
+                        folder=session.scope,
+                        kind=kind,
+                        suggest=qs.get("suggest", ""),
+                        among=autotag.similar(conn, self._number(qs["like"], "номер на снимка"), session.scope, kind) if qs.get("like") else None,
                     )
+                    return self._json({**found, "news": news})
+                if url.path == "/api/copies":
+                    return self._json(db.copies_of(conn, self._number(qs.get("id"), "номер на снимка"), session.scope))
                 if url.path == "/api/tags":
                     return self._json(db.tag_counts(conn, session.scope, kind))
                 if url.path == "/api/tags/all":
@@ -405,7 +408,7 @@ def make_handler(db_path: Path, thumbs: Path, session: Session):
                     return self._json({"status": status, "settings": settings, "claude": verify.available()[0],
                                        "kind_dropped": int((conn.execute("SELECT value FROM settings WHERE key = 'by_kind_dropped'").fetchone() or ["0"])[0]),
                                        "ocr": ocr.status(conn, settings, session.scope),
-                                       "folders": session.folders})
+                                       "duplicates": session.finder.status, "folders": session.folders})
                 if url.path == "/api/ocr/estimate":
                     # how many photos other OCR settings would read, before saving them
                     settings = {**db.get_settings(conn), "ocr_enabled": "1",

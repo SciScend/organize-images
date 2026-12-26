@@ -9,6 +9,7 @@ import traceback
 from pathlib import Path
 
 from . import backup, db, kinds, verify
+from .duplicates import Finder
 from .undo import Undo
 
 
@@ -26,6 +27,7 @@ class Session:
         self.absent: list[dict] = []  # chosen together with them, but could not be opened: path, message
         self.opening: dict = {"state": "idle"}
         self.undo = Undo()
+        self.finder = Finder(self.db_path, log)  # of files that are there twice; no reason to keep the program running
         self.skipped: dict[str, int] = {}  # files the last scan did not take, by reason
         self.backup_error = ""      # why the copy at the start was not made, for the user
         self.scan_lock = threading.Lock()
@@ -86,16 +88,20 @@ class Session:
             raise ValueError("Изчакайте да свърши проверката с Opus")
         self.cancel()
         with self.scan_lock, (self.tagger.paused() if self.tagger is not None else contextlib.nullcontext()):
-            backup.restore(self.db_path, name)
-            self.undo.clear()
-            conn = db.connect(self.db_path)
+            self.finder.stop()
+            conn = None
             try:
+                backup.restore(self.db_path, name)
+                self.undo.clear()
+                conn = db.connect(self.db_path)
                 known = {r["path"] for r in db.roots(conn)}
                 self._show([f for f in self.folders if f in known],  # the others were added after the copy
                            [a for a in self.absent if a["path"] in known])
                 self._rescan(conn)  # photos that came after the copy
             finally:
-                conn.close()
+                if conn is not None:
+                    conn.close()
+                self.finder.start(self.folders)
 
     def scan_again(self, conn) -> dict:
         """Look for changes in the open folders. One that is not there now does not stop the
@@ -104,6 +110,7 @@ class Session:
             if not self.folders:
                 return {**db.scan_all(conn), "away": []}
             stats = self._rescan(conn)
+        self.finder.start(self.folders)
         if len(stats["away"]) == len(self.folders):
             raise ValueError("\n".join(stats["away"]))
         self.skipped = stats["skipped"]
@@ -130,6 +137,7 @@ class Session:
 
     def _show(self, folders: list[str], absent: list[dict]) -> None:
         self.folders, self.absent = sorted(folders), absent if folders else []
+        self.finder.start(self.folders)
         if self.tagger is not None:
             self.tagger.open_folders(self.folders)
 

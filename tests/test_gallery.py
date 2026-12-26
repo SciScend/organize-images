@@ -101,7 +101,7 @@ class GalleryTest(unittest.TestCase):
         self.assertNotIn("IMG_001.jpg", self.ids())
 
     def test_view_counts_match_the_filters(self):
-        self.assertEqual(db.view_counts(self.conn), {"all": 3, "untagged": 3, "review": 0, "check_text": 0})
+        self.assertEqual(db.view_counts(self.conn), {"all": 3, "untagged": 3, "review": 0, "check_text": 0, "duplicates": 0})
         a, b = self.id_of("IMG_001.jpg"), self.id_of("IMG_002.png")
         db.add_tags(self.conn, [a], ["вила"])
         with self.conn:
@@ -109,12 +109,12 @@ class GalleryTest(unittest.TestCase):
                               (b, db._tag_id(self.conn, "море")))
             self.conn.execute("INSERT INTO ocr(image_id, mtime, text, norm, review) VALUES (?, 0, 'т', 'т', 1)", (a,))
         counts = db.view_counts(self.conn)
-        self.assertEqual(counts, {"all": 3, "untagged": 1, "review": 1, "check_text": 1})
+        self.assertEqual(counts, {"all": 3, "untagged": 1, "review": 1, "check_text": 1, "duplicates": 0})
         for view in ("untagged", "review", "check_text"):
             self.assertEqual(counts[view], db.search(self.conn, **{view: True})["total"])
         os.remove(self.pics / "Вила" / "IMG_001.jpg")
         db.scan_root(self.conn, self.root)
-        self.assertEqual(db.view_counts(self.conn), {"all": 2, "untagged": 1, "review": 1, "check_text": 0})
+        self.assertEqual(db.view_counts(self.conn), {"all": 2, "untagged": 1, "review": 1, "check_text": 0, "duplicates": 0})
 
 
 class ServerTest(unittest.TestCase):
@@ -234,7 +234,7 @@ class ServerTest(unittest.TestCase):
 
     def test_counts(self):
         self.call("/api/roots", {"path": str(self.pics)})
-        self.assertEqual(json.loads(self.call("/api/counts")[1]), {"all": 1, "untagged": 1, "review": 0, "check_text": 0})
+        self.assertEqual(json.loads(self.call("/api/counts")[1]), {"all": 1, "untagged": 1, "review": 0, "check_text": 0, "duplicates": 0})
 
     def test_folders(self):
         (self.pics / "Вила").mkdir()

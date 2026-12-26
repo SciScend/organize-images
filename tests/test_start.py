@@ -97,6 +97,7 @@ class ServerCase(Folders):
         self.httpd = serve(self.db, self.data / "thumbs", "127.0.0.1", 0, self.session)
         self.url = f"http://127.0.0.1:{self.httpd.server_address[1]}"
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+        self.addCleanup(self.session.finder.stop)
         self.addCleanup(self.httpd.server_close)
         self.addCleanup(self.httpd.shutdown)
 

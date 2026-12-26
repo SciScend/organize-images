@@ -64,6 +64,14 @@ CREATE TABLE IF NOT EXISTS embeddings (
     mtime    REAL NOT NULL,
     vec      BLOB NOT NULL
 );
+-- fingerprint of the whole file, to find exact copies (duplicates.py). It holds only while
+-- the size and the date are still those of the file
+CREATE TABLE IF NOT EXISTS content (
+    image_id INTEGER PRIMARY KEY REFERENCES images(id) ON DELETE CASCADE,
+    size     INTEGER NOT NULL,
+    mtime    REAL NOT NULL,
+    hash     TEXT NOT NULL
+);
 -- words the model looks for: Bulgarian tag -> description the model reads
 CREATE TABLE IF NOT EXISTS vocab (
     tag     TEXT PRIMARY KEY,
@@ -584,6 +592,7 @@ def search(
     untagged: bool = False,
     review: bool = False,
     check_text: bool = False,
+    duplicates: bool = False,
     sort: str = "newest",
     offset: int = 0,
     limit: int = 200,
@@ -592,7 +601,8 @@ def search(
     suggest: str = "",
     among: list[int] | None = None,
 ) -> dict:
-    """suggest: only the photos for which this tag is suggested and not answered yet.
+    """duplicates: only the files that are there more than once, the copies of one next to each other.
+    suggest: only the photos for which this tag is suggested and not answered yet.
     among: only these photos, in this order."""
     include, exclude = parse_query(q)
     all_tags = conn.execute("SELECT id, name FROM tags").fetchall()
@@ -640,27 +650,40 @@ def search(
     if check_text:
         where.append("i.id IN (SELECT image_id FROM ocr WHERE review = 1)")
 
-    order = {
-        "newest": "COALESCE(i.taken, datetime(i.mtime, 'unixepoch')) DESC, i.path",
-        "oldest": "COALESCE(i.taken, datetime(i.mtime, 'unixepoch')) ASC, i.path",
-        "name": "i.name COLLATE NOCASE, i.path",
-        "path": "i.path",
-    }.get(sort, "i.path")
+    date = "COALESCE(i.taken, datetime(i.mtime, 'unixepoch'))"
+    order, first = {
+        "newest": (f"{date} DESC, i.path", f"MAX({date}) OVER same DESC"),
+        "oldest": (f"{date} ASC, i.path", f"MIN({date}) OVER same"),
+        "name": ("i.name COLLATE NOCASE, i.path", "MIN(LOWER(i.name)) OVER same"),
+    }.get(sort, ("i.path", "MIN(i.path) OVER same"))
+    if duplicates:  # the copies stand where the first one of them would
+        where.append("d.id IS NOT NULL")
+        order = f"{first.replace('same', '(PARTITION BY d.hash)')}, d.hash, {order}"
     order_params = []
     if among is not None:
         where.append("i.id IN (SELECT value FROM json_each(?))")
         params.append(json.dumps(among))
         order, order_params = "(SELECT key FROM json_each(?) WHERE value = i.id)", [json.dumps(among)]
 
-    sql_where = " AND ".join(where)
-    total = conn.execute(f"SELECT COUNT(*) FROM images i WHERE {sql_where}", params).fetchone()[0]
-    rows = conn.execute(
-        f"SELECT i.id, i.path, i.name, i.width, i.height, i.taken, i.rotation, i.mtime, i.kind, i.kind_by FROM images i "
-        f"WHERE {sql_where} ORDER BY {order} LIMIT ? OFFSET ?",
-        [*params, *order_params, int(limit), int(offset)],
-    ).fetchall()
+    copies, copies_params = _copies(folder)
+    source = f"FROM images i LEFT JOIN ({copies}) d ON d.id = i.id WHERE {' AND '.join(where)}"
+    params = [*copies_params, *params]
+    total = conn.execute(f"SELECT COUNT(*) {source}", params).fetchone()[0]
+    rows = conn.execute(f"SELECT {_ITEM} {source} ORDER BY {order} LIMIT ? OFFSET ?",
+                        [*params, *order_params, int(limit), int(offset)]).fetchall()
+    # what the page marks in the text of a photo; \\p{L} is JavaScript for any letter
+    marks = [term_pattern(term, r"\p{L}") for field, term in include if not field and len(term) > 1]
+    shown = lambda terms: [f"{field}:{term}" if field else term for field, term in terms]
+    return {"total": total, "items": _items(conn, rows), "include": shown(include), "exclude": shown(exclude), "marks": marks}
+
+
+_ITEM = "i.id, i.path, i.name, i.width, i.height, i.taken, i.rotation, i.mtime, i.kind, i.kind_by, d.n AS copies"
+
+
+def _items(conn: sqlite3.Connection, rows: list[sqlite3.Row]) -> list[dict]:
+    """Photos as the page gets them. `copies`: how many files have the same content, with this one; 0 when it is the only one."""
     tag_map = tags_for(conn, [r["id"] for r in rows])
-    items = [
+    return [
         {
             "id": r["id"],
             "path": r["path"],
@@ -676,25 +699,42 @@ def search(
             "kind": r["kind"],
             "kind_by": r["kind_by"],
             "v": int(r["mtime"]),
+            "copies": r["copies"] or 0,
         }
         for r in rows
     ]
-    # what the page marks in the text of a photo; \\p{L} is JavaScript for any letter
-    marks = [term_pattern(term, r"\p{L}") for field, term in include if not field and len(term) > 1]
-    shown = lambda terms: [f"{field}:{term}" if field else term for field, term in terms]
-    return {"total": total, "items": items, "include": shown(include), "exclude": shown(exclude), "marks": marks}
+
+
+def _copies(folder: Folder) -> tuple[str, list[str]]:
+    """SQL for the files in these folders that have a copy there: id, hash of the content, n of all with it.
+    A file that changed after it was read is not among them until it is read again."""
+    here, params = in_folder(folder)
+    return ("SELECT id, hash, n FROM (SELECT i.id, c.hash, COUNT(*) OVER (PARTITION BY c.hash) AS n FROM content c "
+            "JOIN images i ON i.id = c.image_id AND i.size = c.size AND i.mtime = c.mtime "
+            f"WHERE i.missing = 0 AND {here}) WHERE n > 1"), params
+
+
+def copies_of(conn: sqlite3.Connection, image_id: int, folder: Folder = "") -> list[dict]:
+    """The other files with the same content in these folders."""
+    copies, params = _copies(folder)
+    return _items(conn, conn.execute(
+        f"SELECT {_ITEM} FROM images i JOIN ({copies}) d ON d.id = i.id "
+        f"WHERE d.hash = (SELECT hash FROM ({copies}) WHERE id = ?) AND i.id != ? ORDER BY i.path",
+        [*params, *params, image_id, image_id]).fetchall())
 
 
 def view_counts(conn: sqlite3.Connection, folder: Folder = "", kind: str = "") -> dict[str, int]:
     """How many photos each view of the gallery holds, without a search."""
     here, params = _shown(folder, kind)
+    copies, copies_params = _copies(folder)
     return dict(conn.execute(
         "SELECT COUNT(*) AS 'all', "
         "COALESCE(SUM(i.id NOT IN (SELECT image_id FROM image_tags)), 0) AS untagged, "
         "COALESCE(SUM(i.id IN (SELECT image_id FROM image_tags WHERE source != 'manual')), 0) AS review, "
-        "COALESCE(SUM(i.id IN (SELECT image_id FROM ocr WHERE review = 1)), 0) AS check_text "
+        "COALESCE(SUM(i.id IN (SELECT image_id FROM ocr WHERE review = 1)), 0) AS check_text, "
+        f"COALESCE(SUM(i.id IN (SELECT id FROM ({copies}))), 0) AS duplicates "
         f"FROM images i WHERE i.missing = 0 AND {here}",
-        params,
+        [*copies_params, *params],
     ).fetchone())
 
 
