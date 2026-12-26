@@ -1,6 +1,6 @@
 // The state of the automatic tagging in the background, asked from time to time.
 import { $, api, plural, store } from "/static/ui.js";
-import { loadTags, otherFolder, refreshLoaded, state } from "/static/gallery.js";
+import { loadTags, otherFolders, refreshLoaded, state } from "/static/gallery.js";
 import { renderViewerText, textDirty } from "/static/viewer.js";
 import { settingsStatus } from "/static/settings.js";
 
@@ -25,8 +25,8 @@ export async function poll() {
   clearTimeout(timer);
   let next = 10000;
   try {
-    const { status: st, ocr, folder, kind_dropped: dropped } = await api("/api/auto");
-    otherFolder(folder);
+    const { status: st, ocr, folders, kind_dropped: dropped } = await api("/api/auto");
+    otherFolders(folders);
     setInfo(st, ocr);
     $("bulkOcr").hidden = !ocr.available;
     $("kindDropped").textContent = plural(dropped, "предложение", "предложения");

@@ -97,7 +97,7 @@ def fingerprint(conn: sqlite3.Connection) -> str:
         "SELECT name, tag FROM tag_alias ORDER BY 1",
         "SELECT path FROM roots ORDER BY 1",
         "SELECT image_id, text FROM ocr WHERE file_mtime IS NOT NULL ORDER BY 1",
-        "SELECT key, value FROM settings WHERE key NOT IN ('backup_state', 'last_folder', 'by_kind_was', 'by_kind_dropped') ORDER BY 1",
+        "SELECT key, value FROM settings WHERE key NOT IN ('backup_state', 'last_folders', 'by_kind_was', 'by_kind_dropped') ORDER BY 1",
     ):
         for row in conn.execute(sql):
             h.update(repr(tuple(row)).encode())

@@ -315,7 +315,7 @@ def make_handler(db_path: Path, thumbs: Path, session: Session):
             parts = url.path.strip("/").split("/")
 
             if url.path in ("/", "/index.html"):
-                return self._file(STATIC / ("index.html" if session.folder else "start.html"), STATIC_TYPES[".html"])
+                return self._file(STATIC / ("index.html" if session.folders else "start.html"), STATIC_TYPES[".html"])
             if url.path == "/start":
                 return self._file(STATIC / "start.html", STATIC_TYPES[".html"])
             if parts[0] == "static":
@@ -375,14 +375,14 @@ def make_handler(db_path: Path, thumbs: Path, session: Session):
                             sort=qs.get("sort", "newest"),
                             offset=self._number(qs.get("offset", 0), "номер"),
                             limit=min(self._number(qs.get("limit", 200), "брой"), 1000),
-                            folder=session.folder,
+                            folder=session.scope,
                             kind=kind,
                             suggest=qs.get("suggest", ""),
-                            among=autotag.similar(conn, self._number(qs["like"], "номер на снимка"), session.folder, kind) if qs.get("like") else None,
+                            among=autotag.similar(conn, self._number(qs["like"], "номер на снимка"), session.scope, kind) if qs.get("like") else None,
                         )
                     )
                 if url.path == "/api/tags":
-                    return self._json(db.tag_counts(conn, session.folder, kind))
+                    return self._json(db.tag_counts(conn, session.scope, kind))
                 if url.path == "/api/tags/all":
                     return self._json(db.all_tags(conn))
                 if url.path == "/api/tags/photos":
@@ -392,9 +392,9 @@ def make_handler(db_path: Path, thumbs: Path, session: Session):
                 if url.path == "/api/export":
                     return self._export(conn)
                 if url.path == "/api/counts":
-                    return self._json(db.view_counts(conn, session.folder, kind))
+                    return self._json(db.view_counts(conn, session.scope, kind))
                 if url.path == "/api/kinds":
-                    return self._json(kinds.counts(conn, session.folder))
+                    return self._json(kinds.counts(conn, session.scope))
                 if url.path == "/api/roots":
                     return self._json(db.roots(conn))
                 if url.path == "/api/start":
@@ -404,13 +404,13 @@ def make_handler(db_path: Path, thumbs: Path, session: Session):
                     settings = db.get_settings(conn)
                     return self._json({"status": status, "settings": settings, "claude": verify.available()[0],
                                        "kind_dropped": int((conn.execute("SELECT value FROM settings WHERE key = 'by_kind_dropped'").fetchone() or ["0"])[0]),
-                                       "ocr": ocr.status(conn, settings, session.folder),
-                                       "folder": session.folder})
+                                       "ocr": ocr.status(conn, settings, session.scope),
+                                       "folders": session.folders})
                 if url.path == "/api/ocr/estimate":
                     # how many photos other OCR settings would read, before saving them
                     settings = {**db.get_settings(conn), "ocr_enabled": "1",
                                 **{k: qs[k] for k in ("ocr_scope", "ocr_tags") if k in qs}}
-                    return self._json(ocr.status(conn, settings, session.folder))
+                    return self._json(ocr.status(conn, settings, session.scope))
                 if parts[:2] == ["api", "text"] and len(parts) == 3 and parts[2].isdigit():
                     image_id = int(parts[2])
                     img = db.get_image(conn, image_id)
@@ -443,10 +443,12 @@ def make_handler(db_path: Path, thumbs: Path, session: Session):
             body = self._body()
             path = urlparse(self.path).path
             if path == "/api/open":
-                folder = body.get("path")
-                if not isinstance(folder, str) or not os.path.isabs(folder):
+                folders = body.get("paths", [body.get("path")])  # one, or several to be seen together
+                if not isinstance(folders, list) or not folders:
+                    return self._error("Изберете папка")
+                if not all(isinstance(f, str) and os.path.isabs(f) for f in folders):
                     return self._error("Напишете целия път до папката")
-                session.open(folder)
+                session.open(folders)
                 return self._json({"ok": True})
             if path == "/api/open/cancel":
                 session.cancel()
@@ -457,7 +459,7 @@ def make_handler(db_path: Path, thumbs: Path, session: Session):
                 except ValueError as e:
                     raise Problem(str(e)) from None
                 shutil.rmtree(thumbs, ignore_errors=True)  # the small copies are kept by number, and the numbers may differ now
-                return self._json({"ok": True, "folder": session.folder})
+                return self._json({"ok": True, "folders": session.folders})
             if path == "/api/quit":
                 self._json({"ok": True})
                 self.wfile.flush()
@@ -546,18 +548,14 @@ def make_handler(db_path: Path, thumbs: Path, session: Session):
                     kick(full=True)
                     return self._json({"ok": True, "root": root, "stats": stats})
                 if path == "/api/roots/remove":
-                    db.remove_root(conn, self._words(body, "path"))
-                    if body.get("path") == session.folder:
-                        session.folder = ""  # back to the start screen
+                    session.forget(conn, self._words(body, "path"))
                     kick(full=False)
                     return self._json({"ok": True})
                 if path == "/api/scan":
                     try:
-                        with session.scan_lock:
-                            stats = db.scan_root(conn, session.folder) if session.folder else db.scan_all(conn)
+                        stats = session.scan_again(conn)
                     except ValueError as e:
                         return self._error(str(e))
-                    session.skipped = stats["skipped"]
                     stats["texts"] = ocr.sync_files(conn)
                     kick(full=True)
                     return self._json({"ok": True, "stats": stats})

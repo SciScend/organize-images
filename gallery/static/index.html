@@ -26,12 +26,12 @@
       <button type="button" class="item" id="openTags"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#tags"/></svg><span class="grow">Управление на таговете</span></button>
     </nav>
     <section class="folders">
-      <div class="sechead"><h2>Папка</h2>
+      <div class="sechead"><h2 id="folderHead">Папка</h2>
         <button class="btn quiet s only" id="rescan" type="button" title="Пресканирай папката" aria-label="Пресканирай папката"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#refresh-cw"/></svg></button>
       </div>
-      <div id="folder"></div>
+      <ul id="folder"></ul>
       <button type="button" class="item small" id="skipped" hidden></button>
-      <button type="button" class="item" id="changeFolder"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#folder-open"/></svg><span class="grow">Смени папката</span></button>
+      <button type="button" class="item" id="changeFolder"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#folder-open"/></svg><span class="grow" id="changeText">Смени папката</span></button>
     </section>
     <section class="tagsec">
       <div class="sechead"><h2>Тагове</h2><span class="n" id="tagTotal"></span></div>
@@ -51,6 +51,7 @@
     <div class="note err offline" id="offline" role="alert" hidden><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#unplug"/></svg><div>Няма връзка с галерията. Проверете дали програмата още работи. Страницата ще се свърже сама.</div></div>
     <div class="note offline" id="kindNotice" hidden><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#info"/></svg><div class="grow">Документите вече получават предложения само по текста, правилата и папката. Отпаднаха <span id="kindDropped"></span> по външен вид, които чакаха преглед. Вашите и потвърдените тагове са същите.</div><button class="btn s" id="kindSettings" type="button">Настройки</button><button class="btn s" id="kindOk" type="button">Разбрах</button></div>
     <div class="note err offline" id="backupError" role="alert" hidden></div>
+    <div class="note warn offline" id="absent" role="status" hidden></div>
     <div class="panes">
     <div class="pane" id="photoPane">
     <div class="topbar">

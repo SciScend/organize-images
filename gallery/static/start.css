@@ -1,4 +1,4 @@
-/* The start screen: which folder to open, how far it is, what went wrong.
+/* The start screen: which folders to open, how far it is, what went wrong.
    Variables and components come from ui.css; no colors are defined here. */
 body { display: flex; flex-direction: column; min-height: 100dvh; height: auto; }
 .bar { padding: var(--s3); min-height: calc(var(--h) + 2 * var(--s3)); }
@@ -10,20 +10,24 @@ body > footer .btn { color: var(--muted); }
 .screen { display: flex; flex-direction: column; gap: var(--s4); }
 .screen > .lead { text-align: center; color: var(--muted); max-width: 44ch; margin: 0 auto; }
 .screen > .btn { align-self: center; }
-.screen > h2 { font-size: var(--t-m); margin: var(--s2) 0 calc(-1 * var(--s2)); }
+.screen > .head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--s3); margin: var(--s2) 0 calc(-1 * var(--s2)); }
+.head h2 { font-size: var(--t-m); }
 .screen > .note { align-items: center; }
 .screen > .note .btn { flex: none; white-space: nowrap; }
 
-/* the folder that Enter opens */
+/* opens the ticked folders, also with Enter */
 .main { display: flex; align-items: center; gap: var(--s4); width: 100%; padding: var(--s4) var(--s5); border: 0; border-radius: var(--r-l);
   background: var(--accent); color: var(--accent-ink); text-align: left; cursor: pointer; box-shadow: var(--shadow-1); transition: background var(--quick); }
 .main:hover { background: var(--accent-hover); }
+.main:disabled { background: none; color: var(--muted); box-shadow: inset 0 0 0 1px var(--line); cursor: default; }
 .main .name { display: block; font-size: var(--t-xl); font-weight: 650; line-height: 1.25; overflow-wrap: anywhere; }
 .main .where { display: block; font-size: var(--t-s); overflow-wrap: anywhere; }
 .main > .icon { width: 28px; height: 28px; }
 
 .known { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-l); padding: var(--s1); }
 .known li { display: flex; align-items: center; gap: var(--s1); }
+.known .tick { display: grid; place-items: center; align-self: stretch; width: 40px; flex: none; margin-right: calc(-1 * var(--s2)); cursor: pointer; border-radius: var(--r-m); }
+.known .tick:hover { background: var(--hover); }
 .known li + li { border-top: 1px solid var(--line); }
 .known .open { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--s3); min-height: 48px; padding: var(--s1) var(--s3);
   border: 0; border-radius: var(--r-m); background: none; text-align: left; line-height: 1.3; }

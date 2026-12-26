@@ -121,7 +121,7 @@ def of(conn: sqlite3.Connection, image_ids: list[int]) -> dict[int, dict]:
     return out
 
 
-def counts(conn: sqlite3.Connection, folder: str = "") -> dict[str, int]:
+def counts(conn: sqlite3.Connection, folder: db.Folder = "") -> dict[str, int]:
     here, params = db.in_folder(folder)
     n = dict(conn.execute(f"SELECT i.kind, COUNT(*) FROM images i WHERE i.missing = 0 AND {here} GROUP BY i.kind", params).fetchall())
     return {"all": sum(n.values()), **{k: n.get(k, 0) for k in KINDS}}

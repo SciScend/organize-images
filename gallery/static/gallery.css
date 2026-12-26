@@ -18,7 +18,8 @@
 .sechead h2, .sechead h3 { flex: 1; font-size: var(--t-s); }
 .sidebar .sechead { padding: 0 6px 0 10px; margin-top: var(--s4); }
 .sidebar .sechead .n { padding-right: 4px; }
-#folder { display: flex; align-items: center; gap: 6px; padding: 3px 6px 3px 10px; min-height: 32px; border-radius: var(--r-m); }
+#folder { max-height: 156px; overflow-y: auto; }
+#folder li { display: flex; align-items: center; gap: 6px; padding: 3px 6px 3px 10px; min-height: 32px; }
 #folder .grow { line-height: 1.25; }
 #folder .name, #folder .where { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #folder .where { font-size: var(--t-xs); color: var(--muted); }
@@ -50,7 +51,8 @@
 .topbar { display: flex; align-items: center; gap: var(--s2); padding: var(--s3) var(--s5) 0; flex: none; }
 .search { flex: 1; max-width: 680px; }
 #kinds { margin-left: auto; }
-#kindNotice .btn { flex: none; }
+:is(#kindNotice, #absent) .btn { flex: none; }
+#absent .grow { overflow-wrap: anywhere; }
 .search .field { height: 40px; padding-right: 76px; }
 .search .btn { position: absolute; right: 6px; }
 .search #qClear { right: 36px; }
@@ -266,8 +268,8 @@ main, .scroller { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: var(
   #sideOpen.busy { box-shadow: inset 0 -3px 0 var(--accent); }
   #sideOpen.err { box-shadow: inset 0 -3px 0 var(--danger); }
   .topbar { padding: var(--s2) var(--s3) 0; flex-wrap: wrap; }
-  #kindNotice { flex-wrap: wrap; }
-  #kindNotice .grow { flex: 1 0 calc(100% - 40px); }
+  #kindNotice, #absent { flex-wrap: wrap; }
+  :is(#kindNotice, #absent) .grow { flex: 1 0 calc(100% - 40px); }
   .viewhead { padding: var(--s2) var(--s3); }
   main, .scroller { padding: var(--s2) var(--s3) var(--s5); }
   .bulk { padding: var(--s2) var(--s3); }

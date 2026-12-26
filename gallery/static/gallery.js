@@ -1,5 +1,5 @@
 // The gallery screen: list of photos, views, tags and folders at the side, selected photos.
-import { $, api, btn, busy, dialog, el, emptyState, fail, icon, keepFocus, number, percent, photos, plural, sourceText, splitTags, store, tag, toast } from "/static/ui.js";
+import { $, api, btn, busy, dialog, el, emptyState, fail, folderNames, icon, keepFocus, number, percent, photos, placeOf, plural, sourceText, splitTags, store, tag, toast } from "/static/ui.js";
 import { openViewer, renderViewer, renderViewerKind, renderViewerTags, textDirty } from "/static/viewer.js";
 import { pollSoon } from "/static/status.js";
 
@@ -7,7 +7,7 @@ const PAGE = 200, BIG_PAGE = 1000;
 const TAGS_ON_CARD = 5;
 export const state = {
   items: [], byId: new Map(), total: 0, loading: false, done: false, failed: false, reqId: 0, listId: 0,
-  view: "", kind: store.get("kind") || "", selected: new Map(), lastClicked: null, viewIndex: -1, tags: [], folder: null, counts: {}, marks: [],
+  view: "", kind: store.get("kind") || "", selected: new Map(), lastClicked: null, viewIndex: -1, tags: [], folders: null, counts: {}, marks: [],
   screen: "",   // "tags" while the tags are put in order (tags.js) over the photos
   suggest: "",  // the tag of the review by tag
   like: null,   // the photo whose similar ones are shown
@@ -110,8 +110,8 @@ export function renderCount() {
   else if (state.view === "check_text") showEmpty({ icon: "file-text", title: "Няма текст за проверка", text: "Тук идват текстовете, които са отбелязани за проверка.", actions: [all] });
   else if (state.kind) showEmpty({ icon: NONE_OF_KIND[state.kind][0], title: NONE_OF_KIND[state.kind][1],
     text: (NONE_OF_KIND[state.kind][2] || "") + "Видът се познава автоматично, а от отворената снимка се сменя ръчно.", actions: [all] });
-  else showEmpty({ icon: "images", title: "В папката няма снимки", text: "Сложете снимки в нея и пресканирайте, или отворете друга папка.",
-    actions: [btn({ label: "Пресканирай", icon: "refresh-cw", onclick: () => $("rescan").click() }), btn({ label: "Смени папката", icon: "folder-open", onclick: changeFolder })] });
+  else showEmpty({ icon: "images", title: several() ? "В папките няма снимки" : "В папката няма снимки", text: "Сложете снимки там и пресканирайте, или отворете друга папка.",
+    actions: [btn({ label: "Пресканирай", icon: "refresh-cw", onclick: () => $("rescan").click() }), btn({ label: changeLabel(), icon: "folder-open", onclick: changeFolder })] });
 }
 const title = () => (state.like ? `Подобни на ${state.like.name}` : !state.view && state.kind ? KIND[state.kind] : VIEWS[state.view]);
 export function setKind(kind) {
@@ -543,14 +543,13 @@ function renderTagList() {
   }) : [el("li", {}, el("p", { className: "muted small" }, state.tags.length ? "Няма такъв таг." : "Още няма тагове."))])));
 }
 
-// ---------------------------------------------------------------- the open folder at the side
+// ---------------------------------------------------------------- the open folders at the side
 const statsText = (s) => `Нови ${s.added}, променени ${s.updated}, преместени ${s.moved}, изчезнали ${s.missing}`
   + (Object.keys(s.skipped).length ? `, прескочени ${Object.values(s.skipped).reduce((a, b) => a + b, 0)}` : "");
 export async function loadRoots() {
   const data = await api("/api/start");
-  if (otherFolder(data.open)) return;
-  const f = data.folders.find((r) => r.path === data.open);
-  state.folder = data.open;
+  if (otherFolders(data.open)) return;
+  state.folders = data.open;
   $("version").textContent = `Версия ${data.version}`;
   $("backupError").hidden = !data.backup_error;
   $("backupError").replaceChildren(icon("triangle-alert"), el("div", {}, data.backup_error));
@@ -558,18 +557,37 @@ export async function loadRoots() {
   $("skipped").hidden = !n;
   $("skipped").replaceChildren(icon("image-off"), el("span", { className: "grow" }, "Прескочени файлове"), el("span", { className: "n" }, number(n)));
   $("skipped").onclick = () => dialog({ title: "Прескочени файлове", body: [
-    el("p", {}, "В папката има файлове, които галерията не показва. Те остават на мястото си."),
+    el("p", {}, `В ${several() ? "папките" : "папката"} има файлове, които галерията не показва. Те остават на мястото си.`),
     el("ul", { className: "lines" }, skipped.map(([why, k]) => el("li", {}, el("span", { className: "a" }, why[0].toUpperCase() + why.slice(1)), el("span", { className: "c" }, number(k)))))] });
-  if (!f) return $("folder").replaceChildren();
-  const cut = f.path.lastIndexOf("/");
-  $("folder").title = f.path;
-  $("folder").replaceChildren(
-    el("div", { className: "grow" }, el("span", { className: "name" }, f.path.slice(cut + 1) || f.path), el("span", { className: "where" }, f.path.slice(0, cut) || "/")),
-    f.exists ? el("span", { className: "n" }, number(f.count)) : el("span", { className: "gone" }, "липсва"));
+  $("folderHead").textContent = several() ? "Папки" : "Папка";
+  $("rescan").title = several() ? "Пресканирай папките" : "Пресканирай папката";
+  $("rescan").setAttribute("aria-label", $("rescan").title);
+  $("changeText").textContent = changeLabel();
+  const open = data.folders.filter((f) => data.open.includes(f.path)), names = folderNames(open.map((f) => f.path));
+  $("folder").replaceChildren(...open.map((f, i) => el("li", { title: f.path },
+    el("div", { className: "grow" }, el("span", { className: "name" }, names[i]), el("span", { className: "where" }, placeOf(f.path))),
+    f.exists ? el("span", { className: "n" }, number(f.count)) : el("span", { className: "gone" }, "липсва"))));
+  renderAbsent(data);
 }
-// Another window opened another folder, or the program was started again: this page is old.
-export function otherFolder(now) {
-  if (state.folder == null || now === state.folder) return false;
+const several = () => (state.folders || []).length > 1;
+const changeLabel = () => (several() ? "Смени папките" : "Смени папката");
+// the folders that were chosen too, but could not be opened
+let dismissed = "";
+function renderAbsent({ open, absent }) {
+  const all = absent.map((a) => a.path), key = all.join("\n");
+  $("absent").hidden = !all.length || dismissed === key;
+  const again = btn({ label: "Провери пак", icon: "refresh-cw", small: true, onclick: () => busy(again, "Провери пак", async () => {
+    if (textDirty()) return toast("Първо запазете текста");
+    await api("/api/open", { paths: [...open, ...all] });
+    location.replace("/start#opening");
+  }) });
+  $("absent").replaceChildren(icon("triangle-alert"), el("div", { className: "grow" }, absent.map((a) => el("div", {}, `${a.message}.`)),
+    `Другите папки са отворени, а снимките и таговете от ${all.length > 1 ? "тези" : "тази"} се пазят.`), again,
+    btn({ icon: "x", kind: "quiet", small: true, title: "Скрий", onclick: () => { dismissed = key; $("absent").hidden = true; } }));
+}
+// Another window opened other folders, or the program was started again: this page is old.
+export function otherFolders(now) {
+  if (state.folders == null || now.join("\n") === state.folders.join("\n")) return false;
   if (!textDirty()) location.replace("/");
   return true;
 }
@@ -599,7 +617,7 @@ $("kinds").addEventListener("click", (e) => { const b = e.target.closest("[data-
 $("bulkKind").onchange = (e) => { const kind = e.target.value; e.target.value = ""; if (kind) changeKind(selectedIds(), kind); };
 $("changeFolder").onclick = changeFolder;
 $("rescan").onclick = () => busy($("rescan"), "", async () => {
-  const r = await api("/api/scan", {}); toast(statsText(r.stats), { ms: 4000 }); await refreshAll();
+  const r = await api("/api/scan", {}); toast([statsText(r.stats), ...r.stats.away].join(". "), { ms: r.stats.away.length ? 7000 : 4000 }); await refreshAll();
 });
 $("bulkForm").onsubmit = (e) => {
   e.preventDefault();

@@ -8,12 +8,13 @@ import re
 import shutil
 import sqlite3
 import threading
+from collections.abc import Sequence
 from datetime import datetime
 from pathlib import Path
 
 from PIL import Image, UnidentifiedImageError
 
-VERSION = 2  # of the schema, kept in PRAGMA user_version; 0 is every database before it was counted
+VERSION = 3  # of the schema, kept in PRAGMA user_version; 0 is every database before it was counted
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".tif", ".tiff"}
 # files the user may miss in the gallery: a scan counts them, so that they do not just vanish
 OTHER_EXTS = {**dict.fromkeys((".heic", ".heif", ".avif", ".jxl", ".dng", ".cr2", ".cr3", ".nef", ".arw", ".raw"), "формат, който още не се чете"),
@@ -187,6 +188,10 @@ def _migrate(conn: sqlite3.Connection) -> None:
 
         conn.executemany("INSERT OR IGNORE INTO vocab(tag, prompt) VALUES (?, ?)", DEFAULT_VOCAB)
         conn.execute("INSERT INTO settings VALUES ('vocab_seeded', '1')")
+    # one folder could be open before, now several
+    if last := conn.execute("SELECT value FROM settings WHERE key = 'last_folder'").fetchone():
+        _keep_last(conn, [last[0]])
+        conn.execute("DELETE FROM settings WHERE key = 'last_folder'")
     for i, name in conn.execute("SELECT id, name FROM images WHERE taken IS NULL").fetchall():
         if taken := date_from_name(name):
             conn.execute("UPDATE images SET taken = ? WHERE id = ?", (taken, i))
@@ -253,15 +258,19 @@ def set_settings(conn: sqlite3.Connection, values: dict) -> None:
                 conn.execute("INSERT OR REPLACE INTO settings(key, value) VALUES (?, ?)", (k, str(v)))
 
 
-def last_folder(conn: sqlite3.Connection) -> str:
-    """The folder that was open last, "" when there is none yet."""
-    row = conn.execute("SELECT value FROM settings WHERE key = 'last_folder'").fetchone()
-    return row[0] if row else ""
+def last_folders(conn: sqlite3.Connection) -> list[str]:
+    """The folders that were chosen last, also the ones that are not there now."""
+    row = conn.execute("SELECT value FROM settings WHERE key = 'last_folders'").fetchone()
+    return json.loads(row[0]) if row else []
 
 
-def set_last_folder(conn: sqlite3.Connection, path: str) -> None:
+def set_last_folders(conn: sqlite3.Connection, paths: Sequence[str]) -> None:
     with conn:
-        conn.execute("INSERT OR REPLACE INTO settings(key, value) VALUES ('last_folder', ?)", (path,))
+        _keep_last(conn, paths)
+
+
+def _keep_last(conn: sqlite3.Connection, paths: Sequence[str]) -> None:
+    conn.execute("INSERT OR REPLACE INTO settings(key, value) VALUES ('last_folders', ?)", (json.dumps(list(paths), ensure_ascii=False),))
 
 
 # ---------------------------------------------------------------- vocabulary
@@ -468,7 +477,7 @@ def affected(conn: sqlite3.Connection, names: list[str]) -> dict[str, int]:
         "FROM image_tags it JOIN tags t ON t.id = it.tag_id WHERE t.name IN (SELECT value FROM json_each(?))", (json.dumps(names),)).fetchone())
 
 
-def tag_counts(conn: sqlite3.Connection, folder: str = "", kind: str = "") -> list[dict]:
+def tag_counts(conn: sqlite3.Connection, folder: Folder = "", kind: str = "") -> list[dict]:
     here, params = _shown(folder, kind)
     rows = conn.execute(
         "SELECT t.name, COUNT(*) AS n, SUM(it.source != 'manual') AS auto FROM tags t "
@@ -578,7 +587,7 @@ def search(
     sort: str = "newest",
     offset: int = 0,
     limit: int = 200,
-    folder: str = "",
+    folder: Folder = "",
     kind: str = "",
     suggest: str = "",
     among: list[int] | None = None,
@@ -676,7 +685,7 @@ def search(
     return {"total": total, "items": items, "include": shown(include), "exclude": shown(exclude), "marks": marks}
 
 
-def view_counts(conn: sqlite3.Connection, folder: str = "", kind: str = "") -> dict[str, int]:
+def view_counts(conn: sqlite3.Connection, folder: Folder = "", kind: str = "") -> dict[str, int]:
     """How many photos each view of the gallery holds, without a search."""
     here, params = _shown(folder, kind)
     return dict(conn.execute(
@@ -722,19 +731,26 @@ def roots(conn: sqlite3.Connection) -> list[dict]:
     return out
 
 
-def in_folder(folder: str) -> tuple[str, list[str]]:
-    """SQL condition for the photos (`i`) in a folder and its subfolders, "" is every folder.
+Folder = str | Sequence[str]  # which photos: one folder, any of several, or "" for all that are known
+
+
+def in_folder(folder: Folder) -> tuple[str, list[str]]:
+    """SQL condition for the photos (`i`) in a folder and its subfolders, or in any of
+    several. "" is every folder, but an empty list is none.
 
     All paths that begin with "/a/b/" sort between "/a/b/" and "/a/b0", because 0
     is the character after the slash. Unlike LIKE, this tells "Pics" from "pics"."""
+    if not isinstance(folder, str):
+        each = [in_folder(f) for f in folder if f]
+        return f"({' OR '.join(sql for sql, _ in each) or '0'})", [p for _, params in each for p in params]
     if not folder:
         return "1", []
     root = folder.rstrip(os.sep)
     return "(i.path >= ? AND i.path < ?)", [root + os.sep, root + chr(ord(os.sep) + 1)]
 
 
-def _shown(folder: str, kind: str) -> tuple[str, list[str]]:
-    """The photos of a folder, and of one kind when it is given."""
+def _shown(folder: Folder, kind: str) -> tuple[str, list[str]]:
+    """The photos of one or more folders, and of one kind when it is given."""
     here, params = in_folder(folder)
     return (f"{here} AND i.kind = ?", [*params, kind]) if kind else (here, params)
 
@@ -758,7 +774,8 @@ def remove_root(conn: sqlite3.Connection, path: str) -> None:
     here, params = in_folder(path)
     with conn:
         conn.execute("DELETE FROM roots WHERE path = ?", (path,))
-        conn.execute("DELETE FROM settings WHERE key = 'last_folder' AND value = ?", (path,))
+        if path in (last := last_folders(conn)):
+            _keep_last(conn, [p for p in last if p != path])
         for r in conn.execute("SELECT path FROM roots").fetchall():
             if is_under(path, r["path"]):
                 return
@@ -849,7 +866,7 @@ def count_files(root: str, stop: threading.Event | None = None) -> int:
 
 
 def scan_root(conn: sqlite3.Connection, root: str, progress=None, every: int = 500,
-              stop: threading.Event | None = None) -> dict:
+              stop: threading.Event | None = None, keep: Sequence[str] = ()) -> dict:
     """Index images under root. Unchanged files are skipped.
 
     Files that disappeared are marked missing (tags kept). A new file with the
@@ -859,6 +876,7 @@ def scan_root(conn: sqlite3.Connection, root: str, progress=None, every: int = 5
     When the missing one is in a folder that is not there now (a disk that is not
     connected), nobody knows if it was moved. Then the new photo gets a copy of
     the tags and the old one keeps its own.
+    keep: folders inside this one whose photos are never marked missing here.
     """
     check_folder(root)
     offline = [r["path"] for r in conn.execute("SELECT path FROM roots") if not os.path.isdir(r["path"])]
@@ -932,7 +950,7 @@ def scan_root(conn: sqlite3.Connection, root: str, progress=None, every: int = 5
     gone = [
         r["id"]
         for p, r in known.items()
-        if p not in seen and not r["missing"] and r["id"] not in relinked
+        if p not in seen and not r["missing"] and r["id"] not in relinked and not any(is_under(p, k) for k in keep)
     ]
     conn.executemany("UPDATE images SET missing = 1 WHERE id = ?", [(i,) for i in gone])
     stats["missing"] = len(gone)
@@ -959,15 +977,41 @@ def _copy_text(conn: sqlite3.Connection, old: str, new: str) -> None:
         shutil.copy2(was, now)
 
 
+def _add_stats(total: dict, stats: dict) -> None:
+    for why, n in stats["skipped"].items():
+        total["skipped"][why] = total["skipped"].get(why, 0) + n
+    for k, v in stats.items():
+        if k != "skipped":
+            total[k] += v
+
+
 def scan_all(conn: sqlite3.Connection, progress=None) -> dict:
     total = {"added": 0, "updated": 0, "moved": 0, "missing": 0, "seen": 0, "skipped": {}}
     for r in roots(conn):
         try:
-            stats = scan_root(conn, r["path"], progress)
+            _add_stats(total, scan_root(conn, r["path"], progress))
         except ValueError:  # the folder is not there now; its photos stay as they are
             continue
-        for why, n in stats.pop("skipped").items():
-            total["skipped"][why] = total["skipped"].get(why, 0) + n
-        for k, v in stats.items():
-            total[k] += v
+    return total
+
+
+def outermost(folders: Sequence[str]) -> list[str]:
+    """The folders to scan for all of these: without the ones that the scan of another one goes through.
+    It does not go into hidden folders."""
+    def covers(outer: str, inner: str) -> bool:
+        return is_under(inner, outer) and not any(part.startswith(".") for part in Path(inner).relative_to(outer).parts)
+
+    return sorted(f for f in set(folders) if not any(covers(other, f) for other in folders))
+
+
+def scan_folders(conn: sqlite3.Connection, folders: Sequence[str], progress=None, every: int = 500,
+                 stop: threading.Event | None = None, away: Sequence[str] = ()) -> dict:
+    """Scan several folders, which may be inside each other, and go through every file once.
+    away: folders that cannot be read now. Their photos stay as they are."""
+    total = {"added": 0, "updated": 0, "moved": 0, "missing": 0, "seen": 0, "skipped": {}}
+    todo = outermost(folders)
+    for f in todo:
+        before = total["seen"]
+        keep = [k for k in (*away, *todo) if is_under(k, f)]
+        _add_stats(total, scan_root(conn, f, progress and (lambda n: progress(before + n)), every, stop, keep))
     return total
