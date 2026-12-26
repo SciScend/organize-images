@@ -395,6 +395,10 @@ class SeveralFoldersTest(ServerCase):
         make_img(self.a / "нова.jpg", "white")
         stats = ask(self.url + "/api/scan", {})["stats"]
         self.assertEqual((stats["added"], stats["missing"], stats["away"]), (1, 0, [f"Папката не съществува: {self.b}"]))
+        self.b.mkdir()  # the place where the disk was
+        self.assertEqual(ask(self.url + "/api/scan", {})["stats"]["missing"], 0)
+        self.assertEqual(db.view_counts(self.conn(), str(self.b))["all"], 1)
+        self.b.rmdir()
         os.rename(self.a, self.base / "и тя")
         with self.assertRaises(urllib.error.HTTPError) as e:
             ask(self.url + "/api/scan", {})

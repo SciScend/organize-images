@@ -117,10 +117,13 @@ class Session:
         return stats
 
     def _rescan(self, conn) -> dict:
+        nobody = threading.Event()  # a scan again is not given up
         there, lost = [], {}
         for f in self.folders:
             try:
                 db.check_folder(f)
+                if len(self.folders) > 1:
+                    self._count(f, nobody)  # one without photos may be the place of an unplugged disk, as in _open
                 there.append(f)
             except ValueError as e:
                 lost[f] = str(e)
