@@ -331,6 +331,11 @@ main, .scroller { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: var(
   .lines .c { flex: 0 0 auto; }
   .help .cols { grid-template-columns: 1fr; }
 }
+@media (max-width: 460px) {
+  /* four names with their numbers do not fit on one line */
+  #kinds button { padding: 4px 0; line-height: 1.2; }
+  #kinds .n { display: block; }
+}
 @media (hover: none), (pointer: coarse) {
   .card .check, #tags .more:not(:focus-visible) { opacity: 1; }
   #tags .item { padding-right: 46px; }
