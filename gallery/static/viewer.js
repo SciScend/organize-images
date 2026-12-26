@@ -7,7 +7,7 @@ const open = () => state.items[state.viewIndex];
 
 // ---------------------------------------------------------------- opening and moving
 export function openViewer(index) {
-  state.viewIndex = index;
+  state.viewIndex = index; pick = 0;
   $("viewer").hidden = false; $("app").inert = true;
   renderViewer();
   $("viewer").focus();
@@ -24,7 +24,22 @@ async function step(d) {
   const i = state.viewIndex + d;
   if (i >= state.items.length && !state.done) await loadMore();
   if (i < 0 || i >= state.items.length || state.viewIndex < 0) return;
-  state.viewIndex = i; renderViewer();
+  state.viewIndex = i; pick = 0; renderViewer();
+}
+// The next photo with suggestions, also from the part of the list that is not loaded yet.
+async function nextToReview() {
+  if (!(await leaveText())) return;
+  const from = state.viewIndex;
+  let i = from + 1;
+  for (;;) {
+    while (i < state.items.length && !state.items[i].auto.length) i++;
+    if (i < state.items.length || state.done || state.failed) break;
+    await loadMore();
+    if (state.viewIndex !== from) return;  // moved on meanwhile
+  }
+  if (i >= state.items.length) i = state.items.findIndex((it) => it.auto.length);  // some were left behind
+  if (i < 0) { await closeViewer(); return toast("Всички предложения са прегледани"); }
+  state.viewIndex = i; pick = 0; renderViewer();
 }
 let slow;
 export function renderViewer() {
@@ -76,10 +91,24 @@ export function renderViewerTags() {
     : [el("span", { className: "muted small" }, it.auto.length ? "Още няма потвърдени тагове." : "Няма тагове.")])), () => $("vTag"));
   keepFocus($("vSuggest"), () => {
     $("vSuggest").hidden = !it.auto.length; $("vConfirm").hidden = it.auto.length < 2;
-    $("vSuggestions").replaceChildren(...suggestionRows(it));
+    pick = Math.max(0, Math.min(pick, it.auto.length - 1));
+    const rows = suggestionRows(it);
+    if (rows[pick]) rows[pick].classList.add("now");
+    $("vSuggestions").replaceChildren(...rows);
   }, () => $("viewer"));
 }
-const confirmAll = () => { const it = open(); if (it.auto.length) changeTags("confirm", [it.id], []); };
+// The marked suggestion is answered with Y and N. When the last one is answered in "За преглед",
+// the next photo comes by itself.
+let pick = 0, answering = false;
+async function answer(action) {
+  const it = open();
+  if (answering || !it.auto.length) return;
+  answering = true;
+  const tags = action === "all" ? [] : [it.auto[pick]];
+  try {
+    if (await changeTags(action === "remove" ? "remove" : "confirm", [it.id], tags) && open() === it && !it.auto.length && state.view === "review") await nextToReview();
+  } finally { answering = false; }
+}
 
 // ---------------------------------------------------------------- text read from the photo
 // "Photo and text" stays on from photo to photo and applies to the photos that have text.
@@ -181,7 +210,10 @@ function renderEditor(box, it, t) {
   const recent = job.state && !running && job.finished > Date.now() / 1000 - 600;
   box.replaceChildren(el("div", { className: "row" }, el("h3", { className: "grow" }, "Текст от снимката"), dirty), origin(t), area,
     ...(recent ? [note(job.message, job.state === "error" ? "err" : "")] : []),
-    el("div", { className: "row" }, save, undo, opus));
+    el("div", { className: "row" }, save, undo, opus, t.previous && !running && btn({ label: "Размени с текста отпреди Opus", icon: "history", onclick: async () => {
+      if (area.value !== edit.saved) return toast("Първо запазете текста");
+      try { await api(`/api/text-previous/${it.id}`, {}); toast("Текстовете са разменени. Още едно натискане ги връща."); renderViewerText(); } catch (e) { fail(e); }
+    } })));
   if (focused) { area.focus(); area.setSelectionRange(...at); }
 }
 async function startVerify(it, t, area) {
@@ -291,7 +323,7 @@ $("vDoc").onclick = () => setDocMode(!docMode);
 $("vClose").onclick = closeViewer;
 $("vPrev").onclick = () => step(-1);
 $("vNext").onclick = () => step(1);
-$("vConfirm").onclick = confirmAll;
+$("vConfirm").onclick = () => answer("all");
 $("vTag").addEventListener("keydown", async (e) => {
   if (e.key !== "Enter") return;
   const tags = splitTags(e.target.value);
@@ -313,7 +345,10 @@ export function viewerKey(e) {
   else if (field || !plain) return;
   else if (e.code === "KeyD") run(() => setDocMode(!docMode));
   else if (e.code === "KeyR") run(() => rotate([open().id], e.shiftKey ? -90 : 90));
-  else if (e.code === "KeyC") run(confirmAll);
+  else if (e.code === "KeyC") run(() => answer("all"));
+  else if (e.code === "KeyY") run(() => answer("confirm"));
+  else if (e.code === "KeyN") run(() => answer("remove"));
+  else if (!e.shiftKey && (e.key === "ArrowDown" || e.key === "ArrowUp") && open().auto.length > 1) run(() => { pick += e.key === "ArrowDown" ? 1 : -1; renderViewerTags(); });
   else if (e.key === "+" || e.key === "=") run(() => zoomBy(1.5));
   else if (e.key === "-" || e.key === "_") run(() => zoomBy(1 / 1.5));
   else if (e.key === "0") run(resetZoom);

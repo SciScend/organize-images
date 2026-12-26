@@ -18,7 +18,7 @@ from urllib.parse import parse_qs, urlparse
 
 from PIL import Image, ImageOps
 
-from . import backup, db, ocr, verify
+from . import __version__, backup, db, ocr, verify
 from .session import Session
 
 STATIC = Path(__file__).parent / "static"
@@ -378,7 +378,7 @@ def make_handler(db_path: Path, thumbs: Path, session: Session):
                 if url.path == "/api/roots":
                     return self._json(db.roots(conn))
                 if url.path == "/api/start":
-                    return self._json({**session.choices(conn), "busy": session.busy, "backup_error": session.backup_error, "skipped": session.skipped})
+                    return self._json({**session.choices(conn), "busy": session.busy, "backup_error": session.backup_error, "skipped": session.skipped, "version": __version__})
                 if url.path == "/api/auto":
                     status = dict(tagger.status) if tagger else {"state": "off", "message": "Изключено"}
                     settings = db.get_settings(conn)

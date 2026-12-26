@@ -1,10 +1,10 @@
 // The settings window. "Vocabulary" and "Rules" save each change at once; the other two tabs wait for "Save".
-import { $, api, ask, btn, el, fail, note, photos, toast } from "/static/ui.js";
+import { $, api, ask, btn, busy, confirmAsk, el, fail, note, photos, plural, toast } from "/static/ui.js";
 import { needle, setView } from "/static/gallery.js";
 import { autoInfo, ocrInfo, poll, setInfo } from "/static/status.js";
 
 const KEYS = ["auto_enabled", "learn_enabled", "folder_enabled", "vocab_threshold", "learn_similarity", "max_auto_tags",
-  "ocr_enabled", "ocr_scope", "ocr_tags", "text_learn_enabled", "text_learn_confidence", "texts_dir"];
+  "ocr_enabled", "ocr_scope", "ocr_tags", "text_learn_enabled", "text_learn_confidence", "texts_dir", "opus_enabled"];
 const box = $("settings"), field = (k) => $("s_" + k);
 let tab = "general", saved = "";
 
@@ -12,10 +12,10 @@ const values = () => Object.fromEntries(KEYS.map((k) => { const e = field(k); re
 const dirty = () => JSON.stringify(values()) !== saved;
 
 export async function openSettings(name) {
-  let vocab, rules;
+  let vocab, rules, claude;
   try {
     const [auto, v, r] = await Promise.all([api("/api/auto"), api("/api/vocab"), api("/api/rules")]);
-    setInfo(auto.status, auto.ocr); vocab = v; rules = r;
+    setInfo(auto.status, auto.ocr); claude = auto.claude; vocab = v; rules = r;
     for (const k of KEYS) {
       const e = field(k), v = auto.settings[k];
       if (e.type === "checkbox") { e.checked = v === "1"; continue; }
@@ -28,6 +28,8 @@ export async function openSettings(name) {
   $("ocrMissing").hidden = ocrInfo.available;
   if (!ocrInfo.available) $("ocrMissing").replaceChildren(note([(ocrInfo.message || "").replace(cmd ? cmd[0] : "", "").trim(), " ", cmd && el("code", {}, cmd[0]), " След това рестартирайте галерията."].filter(Boolean), "warn"));
   field("ocr_enabled").disabled = !ocrInfo.available;
+  field("opus_enabled").disabled = !claude && !field("opus_enabled").checked;
+  $("opusInfo").textContent = claude ? "" : "Нужен е инсталиран Claude Code, а тук го няма.";
   $("textsInfo").textContent = ocrInfo.files ? `Сега: ${ocrInfo.texts_dir}, записани текстове: ${ocrInfo.files}.` : `Сега: ${ocrInfo.texts_dir}.`;
   renderVocab(vocab); renderRules(rules); syncForm(); settingsStatus(false); showTab(name || tab);
   if (!box.open) box.showModal();
@@ -53,12 +55,14 @@ function showTab(name) {
   box.querySelectorAll("[role=tab]").forEach((b) => { const on = b.dataset.tab === name; b.setAttribute("aria-selected", on); b.tabIndex = on ? 0 : -1; });
   box.querySelectorAll("[role=tabpanel]").forEach((p) => { p.hidden = p.dataset.panel !== name; });
   $("setBody").scrollTop = 0;
+  $("setStatus").hidden = name === "data";
+  if (name === "data") api("/api/backups").then(renderCopies).catch(fail);
   sync();
 }
 function sync() {
-  const instant = tab === "vocab" || tab === "rules";
+  const instant = tab === "vocab" || tab === "rules" || tab === "data";
   $("setSave").hidden = instant && !dirty(); $("setSave").disabled = !dirty();
-  $("setNote").textContent = instant ? "Промените тук се записват веднага." : dirty() ? "Има незапазени промени." : "";
+  $("setNote").textContent = tab === "data" ? "" : instant ? "Промените тук се записват веднага." : dirty() ? "Има незапазени промени." : "";
 }
 // called after each question to the server about the background work
 export async function settingsStatus(changed) {
@@ -139,6 +143,27 @@ $("rForm").onsubmit = async (e) => {
   if (!tag) return $("rTag").focus();
   try { renderRules((await api("/api/rules", { words, tag })).rules); $("rForm").reset(); $("rWords").focus(); poll(); } catch (err) { fail(err); }
 };
+
+// ---------------------------------------------------------------- copies
+const when = new Intl.DateTimeFormat("bg-BG", { day: "numeric", month: "long", year: "numeric", hour: "2-digit", minute: "2-digit" });
+const size = (n) => (n < 1e6 ? `${Math.max(1, Math.round(n / 1e3))} KB` : `${(n / 1e6).toLocaleString("bg-BG", { maximumFractionDigits: 1 })} MB`);
+function renderCopies({ copies, folder, error }) {
+  if (folder) $("copiesDir").textContent = `Папка: ${folder}`;
+  $("copies").replaceChildren(...(error ? [el("li", {}, note(error, "err"))] : []), ...copies.map((c) => {
+    const date = when.format(new Date(c.made.replace(" ", "T")));
+    return el("li", { title: c.path }, el("div", { className: "a" }, el("strong", {}, date), el("div", { className: "muted small" }, `${c.title}, ${size(c.size)}`)),
+      el("span", { className: "b small" }, `${plural(c.tags, "ваш таг", "ваши тага")} на ${photos(c.photos)}`),
+      btn({ label: "Върни", icon: "undo-2", small: true, title: `Върни копието от ${date}`, onclick: () => goBack(c, date) }));
+  }));
+  if (!copies.length) $("copies").append(el("li", {}, el("p", { className: "muted small" }, "Още няма копия.")));
+}
+async function goBack(c, date) {
+  if (dirty() && !(await close())) return;
+  if (!(await confirmAsk(`Да се върне ли копието от ${date}?`, "Таговете, правилата, речникът и настройките ще станат както тогава. Преди това програмата прави копие на сегашното състояние, така че и това може да се върне. Снимките не се променят.", "Върни копието", "primary"))) return;
+  toast("Копието се връща...", { ms: 60000 });
+  try { await api("/api/backups/restore", { name: c.name }); location.replace("/"); } catch (e) { fail(e); }
+}
+$("copyNow").onclick = () => busy($("copyNow"), "Момент...", async () => { renderCopies(await api("/api/backups", {})); toast("Копието е направено"); });
 
 // ---------------------------------------------------------------- wiring
 box.querySelectorAll("[role=tab]").forEach((b, i, all) => {

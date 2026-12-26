@@ -29,10 +29,11 @@
         <button class="btn quiet s only" id="rescan" type="button" title="Пресканирай папката" aria-label="Пресканирай папката"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#refresh-cw"/></svg></button>
       </div>
       <div id="folder"></div>
+      <button type="button" class="item small" id="skipped" hidden></button>
       <button type="button" class="item" id="changeFolder"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#folder-open"/></svg><span class="grow">Смени папката</span></button>
     </section>
     <section class="tagsec">
-      <div class="sechead"><h2>Тагове</h2><span class="n" id="tagTotal"></span></div>
+      <div class="sechead"><h2>Тагове</h2><span class="n" id="tagTotal"></span><button class="btn quiet s only" id="openTags" type="button" title="Подреди таговете: преименуване, сливане, изтриване" aria-label="Подреди таговете"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#pencil"/></svg></button></div>
       <div class="fieldbox"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#search"/></svg><input class="field" id="tagFilter" type="search" placeholder="Намери таг" aria-label="Намери таг в списъка"></div>
       <ul id="tags"></ul>
     </section>
@@ -47,6 +48,7 @@
 
   <div class="content" id="content">
     <div class="note err offline" id="offline" role="alert" hidden><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#unplug"/></svg><div>Няма връзка с галерията. Проверете дали програмата още работи. Страницата ще се свърже сама.</div></div>
+    <div class="note err offline" id="backupError" role="alert" hidden></div>
     <div class="topbar">
       <button class="btn quiet only" id="sideOpen" type="button" title="Меню" aria-label="Меню"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#menu"/></svg></button>
       <div class="fieldbox search" role="search">
@@ -59,6 +61,7 @@
     <div class="viewhead">
       <div class="titles"><h1 id="viewTitle">Всички снимки</h1><span class="muted" id="count" role="status"></span></div>
       <span class="gap"></span>
+      <button class="btn primary" id="startReview" type="button" title="Снимка по снимка, само с клавишите" hidden><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#list-checks"/></svg><span>Преглед един по един</span></button>
       <button class="btn quiet" id="selAll" type="button"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#square-check"/></svg><span>Избери всички</span></button>
       <select class="field" id="sort" aria-label="Подредба">
         <option value="newest">Най-нови първо</option>
@@ -121,6 +124,7 @@
     <section id="vSuggest" hidden>
       <div class="sechead"><h3>Предложения</h3><button class="btn s" id="vConfirm" type="button" title="Потвърди всички предложения на тази снимка (C)"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#check-check"/></svg>Потвърди всички</button></div>
       <ul class="suggestions" id="vSuggestions"></ul>
+      <p class="keys small muted"><kbd class="kbd">Y</kbd> да <kbd class="kbd">N</kbd> не <kbd class="kbd">C</kbd> да за всички</p>
     </section>
     <section class="vtextsec" id="vText"></section>
     <section class="vfile">
@@ -138,6 +142,7 @@
       <button type="button" role="tab" id="tab_vocab" aria-controls="panel_vocab" data-tab="vocab">Речник</button>
       <button type="button" role="tab" id="tab_rules" aria-controls="panel_rules" data-tab="rules">Правила</button>
       <button type="button" role="tab" id="tab_text" aria-controls="panel_text" data-tab="text">Текст</button>
+      <button type="button" role="tab" id="tab_data" aria-controls="panel_data" data-tab="data">Данни</button>
   </div>
   <div class="body" id="setBody">
     <div id="setStatus"></div>
@@ -180,7 +185,17 @@
         <div class="setting"><label for="s_ocr_tags">Тагове</label><p>Няколко се разделят със запетая.</p><input class="field" type="text" id="s_ocr_tags" placeholder="документ, фактура, скрийншот" list="tagList"></div>
         <div id="ocrInfo"></div>
         <div class="setting"><label for="s_texts_dir">Папка за поправените текстове</label><p><span id="textsInfo"></span></p><input class="field" type="text" id="s_texts_dir" placeholder="по подразбиране: texts до базата"></div>
+        <div class="setting"><label for="s_opus_enabled">"Провери с Opus"</label><p>Бутон в "Снимка и текст". Изпраща снимката и текста ѝ на Claude (Anthropic), извън този компютър, но само за документа, за който го натиснете. <span id="opusInfo"></span></p><input type="checkbox" id="s_opus_enabled"></div>
         <details><summary>Как се пазят текстовете</summary><p>Проверените и поправените текстове се пазят като .md файлове в тази папка, а не до снимките. Подпапките повтарят пълния път до снимката. Такъв текст се предпочита пред прочетения автоматично и не се чете наново.</p><p>Отделни снимки може да прочетете и при изключено автоматично четене: изберете ги и натиснете "Разпознай текста", или отворете снимката.</p></details>
+      </div>
+      <div role="tabpanel" id="panel_data" aria-labelledby="tab_data" data-panel="data" hidden>
+        <h3>Резервни копия</h3>
+        <p class="muted small">Програмата прави копие при стартиране, ако сте променили нещо, и преди всяко свое обновяване. В копието са таговете, правилата, речникът и настройките. Снимките не са в него.</p>
+        <ul class="lines copies" id="copies"></ul>
+        <div class="row"><button class="btn" id="copyNow" type="button"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#history"/></svg>Направи копие сега</button><span class="muted small grow" id="copiesDir"></span></div>
+        <h3>Експорт</h3>
+        <p class="muted small">Един .zip файл с таговете (CSV), всичко ваше (JSON) и поправените текстове. Чете се и без галерията. В него има лични данни, затова го пазете.</p>
+        <div class="row"><a class="btn" id="export" href="/api/export" download><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#download"/></svg>Свали експорт</a></div>
       </div>
   </div>
   <footer>
@@ -220,6 +235,7 @@
         <dt><kbd class="kbd">Shift</kbd> + клик</dt><dd>избира поредица</dd>
         <dt><kbd class="kbd">Ctrl</kbd> + клик</dt><dd>избира снимка или добавя таг към търсенето</dd>
         <dt><kbd class="kbd">Esc</kbd></dt><dd>отказва избора</dd>
+        <dt><kbd class="kbd">Ctrl</kbd> <kbd class="kbd">Z</kbd></dt><dd>отменя последната промяна на тагове, после по-предната</dd>
         <dt><kbd class="kbd">?</kbd></dt><dd>тази помощ</dd>
       </dl>
     </section>
@@ -229,6 +245,7 @@
         <dt><kbd class="kbd">+</kbd> <kbd class="kbd">-</kbd> <kbd class="kbd">0</kbd></dt><dd>мащаб, също с колелцето и с двоен клик</dd>
         <dt><kbd class="kbd">Shift</kbd> <kbd class="kbd">стрелки</kbd></dt><dd>местят увеличената снимка, също с влачене</dd>
         <dt><kbd class="kbd">R</kbd> , <kbd class="kbd">Shift</kbd> <kbd class="kbd">R</kbd></dt><dd>завърта надясно, наляво</dd>
+        <dt><kbd class="kbd">Y</kbd> , <kbd class="kbd">N</kbd></dt><dd>потвърждава или отхвърля отбелязаното предложение</dd>
         <dt><kbd class="kbd">C</kbd></dt><dd>потвърждава всички предложения</dd>
         <dt><kbd class="kbd">D</kbd></dt><dd>снимка и текст един до друг</dd>
         <dt><kbd class="kbd">Ctrl</kbd> <kbd class="kbd">S</kbd></dt><dd>запазва текста</dd>
@@ -236,6 +253,7 @@
       </dl>
     </section>
   </div>
+  <footer><span class="muted small" id="version"></span></footer>
 </dialog>
 
 <datalist id="tagList"></datalist>

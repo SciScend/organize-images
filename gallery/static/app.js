@@ -1,10 +1,11 @@
 // Start of the gallery page: loads the data and handles the keys that work everywhere.
 import { $ } from "/static/ui.js";
-import { clearSelection, closeSide, loadRoots, loadTags, refreshAll, reload, state } from "/static/gallery.js";
+import { clearSelection, closeSide, loadRoots, loadTags, refreshAll, reload, state, undo } from "/static/gallery.js";
 import { viewerKey } from "/static/viewer.js";
 import { onConnection, poll } from "/static/status.js";
 import { quit } from "/static/program.js";
 import "/static/settings.js";
+import "/static/tags.js";
 
 function openHelp() { closeSide(); $("help").showModal(); }
 $("openHelp").onclick = openHelp;
@@ -13,8 +14,9 @@ $("qHelp").onclick = openHelp;
 $("helpClose").onclick = () => $("help").close();
 
 document.addEventListener("keydown", (e) => {
+  const field = ["INPUT", "TEXTAREA", "SELECT"].includes(e.target.tagName) && e.target.type !== "checkbox";
+  if (!field && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.code === "KeyZ") { e.preventDefault(); return undo(); }
   if (document.querySelector("dialog[open]")) return;  // the dialog has its own keys
-  const field = ["INPUT", "TEXTAREA", "SELECT"].includes(e.target.tagName);
   if (!field && !e.ctrlKey && !e.metaKey && !e.altKey) {
     if (e.key === "?" || (e.code === "Slash" && e.shiftKey)) { e.preventDefault(); return openHelp(); }
     if (state.viewIndex < 0 && (e.key === "/" || e.code === "Slash")) { e.preventDefault(); closeSide(); $("q").focus(); return $("q").select(); }

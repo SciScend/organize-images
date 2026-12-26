@@ -42,6 +42,7 @@
 
 .content { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .offline { border-radius: 0; flex: none; }
+#skipped { color: var(--muted); }
 .topbar { display: flex; align-items: center; gap: var(--s2); padding: var(--s3) var(--s5) 0; flex: none; }
 .search { flex: 1; max-width: 680px; }
 .search .field { height: 40px; padding-right: 76px; }
@@ -93,6 +94,9 @@ main { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: var(--s2) var(-
 .suggestions .why { display: block; color: var(--muted); font-size: var(--t-xs); }
 .suggestions .btn { background: none; color: var(--suggest); }
 .suggestions .btn:hover { background: var(--suggest); color: var(--suggest-soft); }
+.suggestions li.now { border-style: solid; box-shadow: 0 0 0 1px var(--suggest-line); }
+.keys .kbd { margin-left: var(--s2); }
+.keys .kbd:first-child { margin-left: 0; }
 .card .suggestions { margin-top: 7px; }
 .card .all { margin-top: 6px; width: 100%; }
 
@@ -181,6 +185,11 @@ main { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: var(--s2) var(-
 .lines .link { border: 0; background: none; padding: 2px; color: var(--accent); text-decoration: underline; cursor: pointer; font-size: var(--t-s); }
 .lines .field { height: 32px; }
 .settings > footer .small { margin-right: auto; }
+.copies { margin: var(--s2) 0 var(--s3); max-height: 40dvh; overflow-y: auto; }
+#copiesDir { overflow-wrap: anywhere; }
+.order .c { flex: 0 0 auto; }
+.settings .row { margin-top: var(--s2); }
+.settings p + .lines { margin-top: var(--s2); }
 .help { --dialog-w: 860px; }
 .help .cols { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s5) var(--s6); }
 .help h3 { font-size: var(--t-m); margin-bottom: var(--s2); }
@@ -244,6 +253,9 @@ main { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: var(--s2) var(-
   .addline .field { flex: 1 1 100%; }
   .lines .b { flex-basis: 100%; order: 5; }
   .lines .c { flex: 0 0 auto; }
+  .order li { flex-wrap: nowrap; }
+  .order .a { flex: 1 1 0; }
+  .order .c .muted { display: none; }
   .help .cols { grid-template-columns: 1fr; }
 }
 @media (hover: none), (pointer: coarse) {

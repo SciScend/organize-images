@@ -539,7 +539,7 @@ def search(
     sql_where = " AND ".join(where)
     total = conn.execute(f"SELECT COUNT(*) FROM images i WHERE {sql_where}", params).fetchone()[0]
     rows = conn.execute(
-        f"SELECT i.id, i.path, i.name, i.width, i.height, i.taken, i.rotation FROM images i "
+        f"SELECT i.id, i.path, i.name, i.width, i.height, i.taken, i.rotation, i.mtime FROM images i "
         f"WHERE {sql_where} ORDER BY {order} LIMIT ? OFFSET ?",
         [*params, int(limit), int(offset)],
     ).fetchall()
@@ -557,6 +557,7 @@ def search(
             "info": tag_map[r["id"]]["info"],
             "confirmed": tag_map[r["id"]]["confirmed"],
             "rotation": r["rotation"],
+            "v": int(r["mtime"]),
         }
         for r in rows
     ]

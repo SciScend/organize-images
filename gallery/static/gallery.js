@@ -1,5 +1,5 @@
 // The gallery screen: list of photos, views, tags and folders at the side, selected photos.
-import { $, api, btn, busy, confirmAsk, el, emptyState, fail, icon, keepFocus, number, percent, photos, plural, sourceText, splitTags, tag, toast } from "/static/ui.js";
+import { $, api, btn, busy, dialog, el, emptyState, fail, icon, keepFocus, number, percent, photos, plural, sourceText, splitTags, tag, toast } from "/static/ui.js";
 import { openViewer, renderViewer, renderViewerTags, textDirty } from "/static/viewer.js";
 import { pollSoon } from "/static/status.js";
 
@@ -8,6 +8,7 @@ const TAGS_ON_CARD = 5;
 export const state = {
   items: [], byId: new Map(), total: 0, loading: false, done: false, failed: false, reqId: 0, listId: 0,
   view: "", selected: new Map(), lastClicked: null, viewIndex: -1, tags: [], folder: null, counts: {},
+  touched: new Set(),  // photos changed since the list was loaded; they may not be in it any more
 };
 const cards = new Map();     // photo id -> its element, only for the photos near the visible part
 const expanded = new Set();  // photos that show all their tags
@@ -20,7 +21,7 @@ function query() {
   return p;
 }
 export async function reload() {
-  Object.assign(state, { items: [], byId: new Map(), total: 0, done: false, failed: false, lastClicked: null, listId: state.listId + 1 });
+  Object.assign(state, { items: [], byId: new Map(), total: 0, done: false, failed: false, lastClicked: null, touched: new Set(), listId: state.listId + 1 });
   expanded.clear();
   $("qClear").hidden = !$("q").value;
   $("empty").hidden = true;
@@ -36,19 +37,24 @@ function skeleton() {
 export async function loadMore(fresh = false, limit = PAGE) {
   if ((state.loading && !fresh) || state.done) return;
   state.loading = true; state.failed = false;
-  const id = ++state.reqId, start = state.items.length;
-  const p = query(); p.set("offset", start); p.set("limit", limit);
+  const id = ++state.reqId;
   try {
-    const data = await api("/api/images?" + p);
-    if (id !== state.reqId) return;  // a newer search superseded this one
+    let data, news, at = Math.max(0, state.items.length - state.touched.size);
+    do {  // a reviewed photo leaves the list on the server, so the rest moves up; ask from earlier and skip the known ones
+      const p = query(); p.set("offset", at); p.set("limit", limit);
+      data = await api("/api/images?" + p);
+      if (id !== state.reqId) return;  // a newer search superseded this one
+      news = data.items.filter((it) => !state.byId.has(it.id));
+      at += data.items.length;
+    } while (!news.length && data.items.length && at < data.total);
     if (fresh) clearGrid();
-    data.items.forEach((it, k) => {
-      it.index = start + k;
+    for (const it of news) {
+      it.index = state.items.length;
       state.items.push(it); state.byId.set(it.id, it);
       if (state.selected.has(it.id)) state.selected.set(it.id, it);
-    });
-    state.total = data.total;
-    state.done = !data.items.length || state.items.length >= data.total;
+    }
+    state.done = !data.items.length || at >= data.total;
+    state.total = state.done ? state.items.length : Math.max(data.total, state.items.length);
     layOut();
     if (fresh) makeCurrent(0);
     $("sentinel").replaceChildren();
@@ -73,6 +79,7 @@ export function renderCount() {
   $("viewTitle").textContent = VIEWS[state.view];
   $("count").textContent = photos(state.total);
   $("selAll").disabled = !state.total;
+  $("startReview").hidden = state.view !== "review" || !state.total;
   if (state.total) { $("empty").hidden = true; return; }
   const q = $("q").value.trim();
   const clear = btn({ label: "Изчисти търсенето", icon: "x", onclick: () => search("") });
@@ -154,8 +161,10 @@ new ResizeObserver(() => {
 }).observe($("grid"));
 
 // ---------------------------------------------------------------- one photo in the grid
-export const thumbUrl = (it) => `/thumb/${it.id}${it.rotation ? "?r=" + it.rotation : ""}`;
-export const imageUrl = (it) => `/image/${it.id}${it.rotation ? "?r=" + it.rotation : ""}`;
+// a changed file has another address, so the browser does not show the old one
+const version = (it) => `?v=${it.v}${it.rotation ? "&r=" + it.rotation : ""}`;
+export const thumbUrl = (it) => `/thumb/${it.id}${version(it)}`;
+export const imageUrl = (it) => `/image/${it.id}${version(it)}`;
 export const sizeOf = (it) => (it.rotation % 180 ? [it.height, it.width] : [it.width, it.height]);
 
 function card(it) {
@@ -297,13 +306,8 @@ export function syncSelection() {
     const w = waiting.get(t);
     return tag(t, { count: k, suggest: w === k,
       ...(w && { onOk: () => changeTags("confirm", selectedIds(), [t]), okTitle: `Потвърди предложението на ${photos(w)}` }),
-      onRemove: () => removeFromSelected(t, k), removeTitle: `Махни от ${photos(k)}` });
+      onRemove: () => changeTags("remove", selectedIds(), [t]), removeTitle: `Махни от ${photos(k)}` });
   })), () => $("bulkTag"));
-}
-async function removeFromSelected(t, k) {
-  // the program remembers a removed tag and does not suggest it again, so this has no clean undo
-  if (k > 1 && !(await confirmAsk(`Да се махне ли "${t}" от ${photos(k)}?`, "Галерията помни махнатите тагове и няма да предложи този таг пак за тези снимки.", "Махни тага"))) return;
-  changeTags("remove", selectedIds(), [t]);
 }
 // Loads the photos that are not on the page yet, so that "all" means all.
 async function selectAll() {
@@ -317,18 +321,36 @@ async function selectAll() {
   syncSelection();
 }
 
+const DONE = { add: "Добавено", remove: "Махнато", confirm: "Потвърдено", unconfirm: "Върнато за преглед" };
 export async function changeTags(action, ids, tags) {
   if (!ids.length || (!tags.length && action !== "confirm")) return;
   try {
     const data = await api(`/api/tags/${action}`, { ids, tags });
-    for (const [id, t] of Object.entries(data.tags)) {
-      for (const it of new Set([state.byId.get(+id), state.selected.get(+id)])) if (it) { Object.assign(it, t); refreshCard(it); }
+    applyTags(data.tags);
+    // one photo: only what disappears needs words, the rest is seen on the photo
+    if (ids.length > 1 || action === "remove") {
+      toast(`${DONE[action]}${tags.length ? `: ${tags.join(", ")}` : ""}${ids.length > 1 ? ` (${photos(ids.length)})` : ""}`, { action: "Отмени", run: () => undo(data.undo) });
     }
-    syncSelection();
-    if (state.viewIndex >= 0) renderViewerTags();
-    loadTags().catch(() => {});
-    pollSoon(4500);  // learned tags follow about 3 s later
     return true;
+  } catch (e) { fail(e); }
+}
+function applyTags(tags) {
+  for (const [id, t] of Object.entries(tags)) {
+    state.touched.add(+id);
+    for (const it of new Set([state.byId.get(+id), state.selected.get(+id)])) if (it) { Object.assign(it, t); refreshCard(it); }
+  }
+  syncSelection();
+  if (state.viewIndex >= 0) renderViewerTags();
+  loadTags().catch(() => {});
+  pollSoon(4500);  // learned tags follow about 3 s later
+}
+// Takes back the last change of tags; with a number, only if it is still the last one.
+export async function undo(id) {
+  try {
+    const r = await api("/api/undo", id == null ? {} : { id });
+    if (r.global) { await loadTags(); await refreshLoaded(); } else applyTags(r.tags);
+    window.dispatchEvent(new Event("tags-changed"));
+    toast(`Отменено: ${r.label}`);
   } catch (e) { fail(e); }
 }
 // turning changes only how the photo is shown; the file stays as it is
@@ -407,12 +429,22 @@ function renderTagList() {
 }
 
 // ---------------------------------------------------------------- the open folder at the side
-const statsText = (s) => `Нови ${s.added}, променени ${s.updated}, преместени ${s.moved}, изчезнали ${s.missing}`;
+const statsText = (s) => `Нови ${s.added}, променени ${s.updated}, преместени ${s.moved}, изчезнали ${s.missing}`
+  + (Object.keys(s.skipped).length ? `, прескочени ${Object.values(s.skipped).reduce((a, b) => a + b, 0)}` : "");
 export async function loadRoots() {
   const data = await api("/api/start");
   if (otherFolder(data.open)) return;
   const f = data.folders.find((r) => r.path === data.open);
   state.folder = data.open;
+  $("version").textContent = `Версия ${data.version}`;
+  $("backupError").hidden = !data.backup_error;
+  $("backupError").replaceChildren(icon("triangle-alert"), el("div", {}, data.backup_error));
+  const skipped = Object.entries(data.skipped), n = skipped.reduce((sum, [, k]) => sum + k, 0);
+  $("skipped").hidden = !n;
+  $("skipped").replaceChildren(icon("image-off"), el("span", { className: "grow" }, "Прескочени файлове"), el("span", { className: "n" }, number(n)));
+  $("skipped").onclick = () => dialog({ title: "Прескочени файлове", body: [
+    el("p", {}, "В папката има файлове, които галерията не показва. Те остават на мястото си."),
+    el("ul", { className: "lines" }, skipped.map(([why, k]) => el("li", {}, el("span", { className: "a" }, why[0].toUpperCase() + why.slice(1)), el("span", { className: "c" }, number(k)))))] });
   if (!f) return $("folder").replaceChildren();
   const cut = f.path.lastIndexOf("/");
   $("folder").title = f.path;
@@ -456,11 +488,11 @@ $("bulkForm").onsubmit = (e) => {
   e.preventDefault();
   const tags = splitTags($("bulkTag").value);
   if (!tags.length) return $("bulkTag").focus();
-  const n = state.selected.size;
-  changeTags("add", selectedIds(), tags).then((ok) => { if (ok) { $("bulkTag").value = ""; if (n > 1) toast(`Добавено на ${photos(n)}: ${tags.join(", ")}`); } });
+  changeTags("add", selectedIds(), tags).then((ok) => { if (ok) $("bulkTag").value = ""; });
 };
 $("bulkConfirm").onclick = () => changeTags("confirm", selectedIds(), []);
 $("bulkRot").onclick = () => rotate(selectedIds(), 90);
 $("bulkOcr").onclick = () => requestOcr(selectedIds());
 $("selAll").onclick = () => (state.done ? selectAll() : busy($("selAll"), "Избиране...", selectAll));
 $("selNone").onclick = clearSelection;
+$("startReview").onclick = () => openViewer(Math.max(0, state.items.findIndex((it) => it.auto.length)));
