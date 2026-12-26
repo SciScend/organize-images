@@ -232,7 +232,7 @@ class BackupTest(Base):
             return 0
 
         with (mock.patch("gallery.ai.get_model", return_value=mock.MagicMock()), mock.patch("gallery.ai.available", return_value=(True, "")),
-              mock.patch.object(autotag, "embed_pending", slow), mock.patch.object(autotag, "retag", return_value={"auto": 0, "text": 0}),
+              mock.patch.object(autotag, "embed_pending", slow), mock.patch.object(autotag, "retag", return_value={"auto": 0, "text": 0, "file": 0}),
               mock.patch.object(autotag, "pending", return_value=[]), mock.patch("gallery.kinds.classify")):
             tagger = autotag.AutoTagger(self.db, self.base).start()
             self.addCleanup(tagger.stop)

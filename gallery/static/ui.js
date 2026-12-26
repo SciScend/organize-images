@@ -103,7 +103,7 @@ export async function busy(button, label, fn) {
 }
 
 // ---------------------------------------------------------------- tags
-const SOURCE = { auto: "разпознато от модела", folder: "от името на папката", text: "по текста на снимката" };
+const SOURCE = { auto: "разпознато от модела", folder: "от името на папката", text: "по текста на снимката", file: "от файла с текста" };
 export const sourceText = (info) => (info ? info.note || SOURCE[info.source] || "" : "");
 export const percent = (info) => (info && info.score != null ? Math.round(info.score * 100) : null);
 // tag("вила", { suggest, info, count, onMain, mainTitle, onOk, okTitle, onRemove, removeTitle })

@@ -196,6 +196,9 @@ def text_of(conn: sqlite3.Connection, image_id: int) -> dict:
 # folder mirrors the photo's full path: /a/b/IMG_1.jpg -> <texts>/a/b/IMG_1.md.
 # Such text wins: it is what search and the text tags use, and Tesseract never
 # reads that photo again.
+#
+# A model that read the document can leave tags there too, "tags: a, b" and
+# "tags_by: Opus-5.6". They are suggestions with the source 'file'.
 
 _FRONT = re.compile(r"\A---\n(.*?)\n---[ \t]*\n?", re.S)
 
@@ -239,6 +242,13 @@ def _set_front(raw_front: str, values: dict[str, str]) -> str:
     return "\n".join(lines)
 
 
+def with_front(raw: str, values: dict[str, str]) -> str:
+    """The same file with these keys changed or added above the text."""
+    raw = raw.replace("\r\n", "\n")
+    m = _FRONT.match(raw)
+    return f"---\n{_set_front(m[1] if m else '', values)}\n---\n" + (raw[m.end():] if m else "\n" + raw)
+
+
 def save_text(conn: sqlite3.Connection, image_id: int, text: str, reviewed: bool) -> dict:
     """Write the corrected text of a photo to its .md file and use it from now on."""
     img = db.get_image(conn, image_id)
@@ -250,9 +260,8 @@ def save_text(conn: sqlite3.Connection, image_id: int, text: str, reviewed: bool
     if reviewed:
         values["review"] = "false"
     if f.is_file():
-        raw = f.read_text("utf-8").replace("\r\n", "\n")
-        m = _FRONT.match(raw)
-        front = _set_front(m.group(1) if m else "", values)
+        m = _FRONT.match(f.read_text("utf-8").replace("\r\n", "\n"))
+        front = _set_front(m.group(1) if m else "", values)  # every other line stays, the tags too
     else:
         front = _set_front("", {"source": Path(img["path"]).name, "source_path": img["path"],
                                 "method": "manual", **values})
@@ -267,14 +276,15 @@ def save_text(conn: sqlite3.Connection, image_id: int, text: str, reviewed: bool
 def _load_file(conn: sqlite3.Connection, img, f: Path) -> bool:
     """Take the text of one .md file into the database, if it changed."""
     mtime = f.stat().st_mtime
-    row = conn.execute("SELECT file_mtime FROM ocr WHERE image_id = ?", (img["id"],)).fetchone()
-    if row and row[0] == mtime:
+    row = conn.execute("SELECT file_mtime, tags_by FROM ocr WHERE image_id = ?", (img["id"],)).fetchone()
+    if row and row[0] == mtime and row[1] is not None:
         return False
     meta, body = parse_md(f.read_text("utf-8"))
     with conn:
         conn.execute(
-            "INSERT OR REPLACE INTO ocr(image_id, mtime, text, norm, file_mtime, review) VALUES (?, ?, ?, ?, ?, ?)",
-            (img["id"], img["mtime"], body, normalize(body), mtime, meta.get("review", "").lower() == "true"),
+            "INSERT OR REPLACE INTO ocr(image_id, mtime, text, norm, file_mtime, review, tags, tags_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (img["id"], img["mtime"], body, normalize(body), mtime, meta.get("review", "").lower() == "true",
+             ", ".join(db.split_tags(meta.get("tags", ""))), meta.get("tags_by", "")),
         )
         conn.execute("DELETE FROM ocr_requests WHERE image_id = ?", (img["id"],))
     return True
@@ -338,6 +348,26 @@ def _save(conn, results: list[tuple[sqlite3.Row, str]]) -> int:
         )
         conn.executemany("DELETE FROM ocr_requests WHERE image_id = ?", [(r["id"],) for r, _ in results])
     return len(results)
+
+
+# ---------------------------------------------------------------- tags in the text files
+
+def file_tags(conn: sqlite3.Connection) -> dict[tuple[int, str], tuple[None, str]]:
+    """The tags written in the .md files, under the names the user has given them since."""
+    alias = dict(conn.execute("SELECT name, tag FROM tag_alias").fetchall())
+    out = {}
+    for image_id, tags, by in conn.execute(
+        "SELECT o.image_id, o.tags, o.tags_by FROM ocr o JOIN images i ON i.id = o.image_id WHERE i.missing = 0 AND o.tags != ''"
+    ):
+        for tag in db.split_tags(tags):
+            if tag := alias.get(tag, tag):
+                out[(image_id, tag)] = (None, f"по текста, избран от {by}" if by else "от файла с текста")
+    return out
+
+
+def tagged_by_model(conn: sqlite3.Connection) -> set[int]:
+    """Documents whose tags a model chose after reading the text. It may have found none that fits."""
+    return {r[0] for r in conn.execute("SELECT image_id FROM ocr WHERE tags_by != ''")}
 
 
 # ---------------------------------------------------------------- rules: text -> tag

@@ -11,7 +11,7 @@ export async function openTags() {
   try { tags = await api("/api/tags/all"); } catch (e) { return fail(e); }
   closeSide(); find.value = ""; editing = null; render();
   box = dialog({ title: "Подреждане на таговете", className: "settings", width: "680px", body: [
-    el("p", { className: "muted small" }, "Промяната важи за снимките във всички папки, а също за речника, правилата и имената на папки. Две имена се сливат, когато преименувате едното на другото."),
+    el("p", { className: "muted small" }, "Промяната важи за снимките във всички папки, а също за речника, правилата, имената на папки и таговете, избрани от Opus. Две имена се сливат, когато преименувате едното на другото."),
     el("div", { className: "addline" }, find), list], onclose: () => { box = null; } });
   find.focus();
 }

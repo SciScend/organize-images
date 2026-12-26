@@ -293,7 +293,7 @@ def _tag_only(args) -> int:
         kinds.classify(conn, model)
     stats = retag(conn, model)
     print(f"Обработени {n} снимки. Автоматични тагове: {stats['auto']}, от папки: {stats['folder']}, "
-          f"по текста: {stats['text']}.")
+          f"по текста: {stats['text']}, от прочетени документи: {stats['file']}.")
     conn.close()
     return 0
 

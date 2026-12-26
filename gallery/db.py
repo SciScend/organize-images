@@ -13,7 +13,7 @@ from pathlib import Path
 
 from PIL import Image, UnidentifiedImageError
 
-VERSION = 1  # of the schema, kept in PRAGMA user_version; 0 is every database before it was counted
+VERSION = 2  # of the schema, kept in PRAGMA user_version; 0 is every database before it was counted
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".tif", ".tiff"}
 # files the user may miss in the gallery: a scan counts them, so that they do not just vanish
 OTHER_EXTS = {**dict.fromkeys((".heic", ".heif", ".avif", ".jxl", ".dng", ".cr2", ".cr3", ".nef", ".arw", ".raw"), "формат, който още не се чете"),
@@ -76,7 +76,9 @@ CREATE TABLE IF NOT EXISTS ocr (
     text     TEXT NOT NULL,
     norm     TEXT NOT NULL,
     file_mtime REAL,  -- set when the text comes from a .md file (see ocr.py), which Tesseract never overwrites
-    review   INTEGER NOT NULL DEFAULT 0  -- the .md file asks for its text to be checked by hand
+    review   INTEGER NOT NULL DEFAULT 0,  -- the .md file asks for its text to be checked by hand
+    tags     TEXT NOT NULL DEFAULT '',  -- tags chosen by who read the text, from the .md file
+    tags_by  TEXT  -- the model that chose them; NULL when the file has not been asked for tags yet
 );
 -- photos the user asked to read, whatever the OCR settings
 CREATE TABLE IF NOT EXISTS ocr_requests (
@@ -88,7 +90,7 @@ CREATE TABLE IF NOT EXISTS text_rules (
     words TEXT NOT NULL,
     tag   TEXT NOT NULL
 );
--- folder names that give another tag, after the user renamed it; '' gives none, after a delete
+-- names (of folders and in .md files) that give another tag, after the user renamed it; '' gives none, after a delete
 CREATE TABLE IF NOT EXISTS tag_alias (
     name TEXT PRIMARY KEY,
     tag  TEXT NOT NULL
@@ -102,11 +104,12 @@ CREATE TABLE IF NOT EXISTS settings (
 # source of a tag on a photo: 'manual' (set or confirmed by the user),
 # 'auto' (recognised by the model or learned from the user's tags), 'folder',
 # 'text' (a rule matched the text read from the photo, or the text is like that
-# of photos you tagged). For automatic tags, score is the confidence shown to
+# of photos you tagged), 'file' (chosen by a model that read the document and
+# written in its .md file). For automatic tags, score is the confidence shown to
 # the user (0..1, NULL when there is none) and note says where the tag came from.
 # A confirmed automatic tag becomes 'manual' and keeps its old source in `was`,
 # so that it can be turned back into a suggestion.
-AUTO_SOURCES = ("auto", "folder", "text")
+AUTO_SOURCES = ("auto", "folder", "text", "file")
 
 # Common Bulgarian endings (articles, plurals): "вилата" is a form of "вила".
 _BG_ENDINGS = ("ите", "ата", "ята", "ото", "ето", "ът", "ят", "та", "то", "те", "и", "а", "я", "е", "о")
@@ -172,9 +175,13 @@ def _migrate(conn: sqlite3.Connection) -> None:
     if "kind" not in cols:
         conn.execute("ALTER TABLE images ADD COLUMN kind TEXT NOT NULL DEFAULT 'photo'")
         conn.execute("ALTER TABLE images ADD COLUMN kind_by TEXT NOT NULL DEFAULT ''")
-    if "file_mtime" not in {r[1] for r in conn.execute("PRAGMA table_info(ocr)")}:
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(ocr)")}
+    if "file_mtime" not in cols:
         conn.execute("ALTER TABLE ocr ADD COLUMN file_mtime REAL")
         conn.execute("ALTER TABLE ocr ADD COLUMN review INTEGER NOT NULL DEFAULT 0")
+    if "tags_by" not in cols:
+        conn.execute("ALTER TABLE ocr ADD COLUMN tags TEXT NOT NULL DEFAULT ''")
+        conn.execute("ALTER TABLE ocr ADD COLUMN tags_by TEXT")
     if not conn.execute("SELECT 1 FROM settings WHERE key = 'vocab_seeded'").fetchone():
         from .vocabulary import DEFAULT_VOCAB
 
@@ -365,7 +372,7 @@ def rename_tag(conn: sqlite3.Connection, old: str, new: str) -> None:
 
 
 def _rename(conn: sqlite3.Connection, old: str, new: str) -> None:
-    """Also in the vocabulary, the rules and the names of folders, or the old tag would come back."""
+    """Also in the vocabulary, the rules, the names of folders and the .md files, or the old tag would come back."""
     row = conn.execute("SELECT id FROM tags WHERE name = ?", (old,)).fetchone()
     if row:
         new_id = _tag_id(conn, new)
@@ -395,7 +402,7 @@ def _rename(conn: sqlite3.Connection, old: str, new: str) -> None:
 
 def delete_tag(conn: sqlite3.Connection, name: str) -> int:
     """Take a tag off all photos. It is not suggested again: its rules go, its word in the
-    vocabulary is switched off, and a folder with this name gives no tag."""
+    vocabulary is switched off, and a folder or a .md file with this name gives no tag."""
     name = " ".join(name.split()).lower()
     row = conn.execute("SELECT id FROM tags WHERE name = ?", (name,)).fetchone()
     if not row:

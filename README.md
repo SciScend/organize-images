@@ -1,10 +1,11 @@
 # Галерия с тагове
 
 > **In English.** A local photo gallery that tags pictures automatically and
-> lets you search them by tag, folder and the text in them. Four tag sources: a
+> lets you search them by tag, folder and the text in them. Five tag sources: a
 > local SigLIP 2 vision model matched against an editable vocabulary of about 90
 > words; learning from your own tags (a tag set by hand on 3 photos is offered
-> for similar ones); folder names; and OCR of documents with Tesseract. Photos and
+> for similar ones); folder names; OCR of documents with Tesseract; and tags that
+> Claude wrote next to a document's text after reading it. Photos and
 > documents are told apart and follow different tagging rules. Automatic
 > tags are only suggestions until you confirm them. Python standard-library web
 > server, SQLite, plain HTML, CSS and JavaScript with no external libraries, CPU-only PyTorch.
@@ -128,7 +129,7 @@ uv run gallery ~/Pictures            # същото без инсталиран�
 
 ## Автоматично тагване
 
-Таговете идват от четири места:
+Таговете идват от пет места:
 
 1. **Разпознаване.** Локалният модел SigLIP 2 на Google търси във всяка снимка
    думите от речника: бойлер, баня, кухня, куче, море, документ и още около 90.
@@ -139,6 +140,9 @@ uv run gallery ~/Pictures            # същото без инсталиран�
    DCIM или Camera и датите в началото на името се пропускат.
 4. **Текст.** Ако текстът на снимките е прочетен, тагове идват и от него. Виж
    „Текст от снимките“ по-долу.
+5. **Прочетени документи.** Ако Claude е прочел документа и е избрал тагове, те се
+   предлагат с името на модела. Такъв документ не получава тагове по външен вид.
+   Виж "Проверен текст и редакция".
 
 **Снимка или документ.** Програмата сама познава кое е документ: писмо, сметка,
 договор, екран с много текст. Документите получават предложения само по текста,
@@ -251,6 +255,10 @@ gallery ~/Pictures --tag-only
   Незапазени промени не се губят без питане.
 - **Изгледът "Текст за проверка"** в страничната лента показва снимките, чийто `.md` има
   `review: true`. Това са например текстовете, прочетени с визия.
+- **Тагове в `.md` файла.** Редовете `tags: дело, призовка` и `tags_by: Opus-5.6` в
+  началото на файла дават предложения, които се потвърждават и махат като останалите.
+  Остават при запазване на текста и при всяко ново тагване. "Подреждане на таговете"
+  важи и за тях: преименуван, слят или изтрит таг не се връща от файла.
 - **"Провери с Opus"** е изключено, докато не го включите от "Настройки", раздел
   "Текст". Тогава в "Снимка и текст" има бутон, който пуска Claude Code (`claude -p`, модел
   Opus) на заден план само за този документ. Той гледа снимката на две половини

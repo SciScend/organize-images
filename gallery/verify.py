@@ -85,6 +85,9 @@ def put_back(conn, image_id: int, db_path: Path) -> None:
     if (status(image_id) or {}).get("state") == "running":
         raise ValueError("Изчакайте да свърши проверката с Opus")
     before, now = old.read_bytes(), md.read_bytes()
+    front = ocr.parse_md(now.decode("utf-8"))[0]
+    if front.get("tags_by"):  # the tags are not a part of the text, and stay when it goes back
+        before = ocr.with_front(before.decode("utf-8"), {k: front.get(k, "") for k in ("tags", "tags_by")}).encode("utf-8")
     for path, data in ((old, now), (md, before)):
         tmp = path.with_suffix(".tmp")
         tmp.write_bytes(data)

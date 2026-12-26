@@ -1,4 +1,4 @@
-"""Automatic tagging: image embeddings -> tags from three sources.
+"""Automatic tagging: image embeddings -> tags from five sources.
 
 1. Vocabulary: the model scores every photo against each description in the
    vocabulary ("бойлер" -> "a photo of an electric water heater ...").
@@ -7,12 +7,14 @@
 3. Folder names: "…/Вила 2023/IMG_1.jpg" gets the tag "вила 2023".
 4. Text (OCR, see ocr.py): a rule like "ЕВН -> ток", or a tag you put on a few
    documents by hand is suggested for documents with similar text.
+5. Read by a model: tags that Claude chose after reading the document, kept in
+   its .md file (see ocr.py). Such a document gets no tags from 1 and 2.
 
 To the model all pages with text look alike, so documents get tags only from
 folder names and text, and photos do not learn from text (setting by_kind_enabled).
 
-Automatic tags are stored with source 'auto', 'folder' or 'text'. They are recomputed
-from scratch on every run, never override your own tags, and never come back on
+Automatic tags are stored with source 'auto', 'folder', 'text' or 'file'. They are
+recomputed from scratch on every run, never override your own tags, and never come back on
 a photo you removed them from.
 """
 
@@ -204,8 +206,8 @@ Found = dict[tuple[int, str], tuple[float | None, str | None]]  # (image, tag) -
 
 
 # when two sources suggest the same tag for a photo, the earlier one is kept:
-# a rule or the text is the most specific reason, the model's guess the least
-PRIORITY = ("text", "folder", "auto")
+# who read the document knows best, then a rule or the text; a guess from the looks is the least
+PRIORITY = ("file", "text", "folder", "auto")
 
 
 def _replace(conn, source: str, pairs: Found) -> int:
@@ -246,10 +248,14 @@ def _note_split(conn, on: str) -> None:
 def retag(conn, model=None) -> dict:
     """Recompute automatic tags. Without a model only folder tags are refreshed."""
     settings = db.get_settings(conn)
-    stats = {"folder": 0, "auto": 0, "text": 0}
+    stats = {"folder": 0, "auto": 0, "text": 0, "file": 0}
     if model is not None:
         _note_split(conn, settings["by_kind_enabled"])
     # in PRIORITY order, so that a stronger source takes over the tags of a weaker one
+    stats["file"] = _replace(conn, "file", ocr.file_tags(conn))
+    read = ocr.tagged_by_model(conn)
+    with conn:  # also without a model, when the suggestions from the looks are not computed again
+        conn.executemany("DELETE FROM image_tags WHERE source = 'auto' AND image_id = ?", [(i,) for i in read])
     text: Found = ocr.learned_text_tags(conn, settings) if settings["text_learn_enabled"] == "1" else {}
     text.update(ocr.text_tags(conn))  # a rule is certain, so it wins
     stats["text"] = _replace(conn, "text", text)
@@ -268,7 +274,8 @@ def retag(conn, model=None) -> dict:
         if settings["learn_enabled"] == "1":
             for key, sim in learned_tags(conn, ids, X, settings).items():
                 auto[key] = (sim, "прилича на снимки, които сте тагнали така")
-        stats["auto"] = _replace(conn, "auto", auto)
+        # pages look alike, so how a document looks says nothing next to what is written in it
+        stats["auto"] = _replace(conn, "auto", {k: v for k, v in auto.items() if k[0] not in read})
     return stats
 
 
@@ -390,7 +397,8 @@ class AutoTagger:
                     self._set(state="disabled", message="Разпознаването на снимките е изключено")
                 else:
                     self._set(state="ready", message=f"Готово: {stats['auto']} автоматични тага"
-                              + (f", {stats['text']} по текста" if stats["text"] else ""))
+                              + (f", {stats['text']} по текста" if stats["text"] else "")
+                              + (f", {n} от прочетени документи" if (n := stats["file"]) else ""))
             except NoModel as e:
                 self._set(state="error", message=str(e))
             except Exception as e:  # keep the server alive; show the error in the UI
