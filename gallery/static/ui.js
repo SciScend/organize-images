@@ -13,11 +13,12 @@ export function el(tag, props = {}, ...kids) {
   return e;
 }
 
+// The symbols of icons.svg are in the page itself (server.py), so an icon needs no request.
 const SVG = "http://www.w3.org/2000/svg";
 export function icon(name, cls = "") {
   const s = document.createElementNS(SVG, "svg"), u = document.createElementNS(SVG, "use");
   s.setAttribute("class", `icon ${cls}`.trim()); s.setAttribute("aria-hidden", "true");
-  u.setAttribute("href", `/static/icons.svg#${name}`);
+  u.setAttribute("href", `#i-${name}`);
   s.append(u);
   return s;
 }
@@ -36,7 +37,7 @@ export async function api(path, body) {
   try { res = await fetch(path, opt); }
   catch (e) {
     window.dispatchEvent(new CustomEvent("connection", { detail: false }));
-    throw new Error("Няма връзка с галерията");
+    throw Object.assign(new Error("Няма връзка с галерията"), { offline: true });
   }
   window.dispatchEvent(new CustomEvent("connection", { detail: true }));
   const data = await res.json().catch(() => ({}));
@@ -57,7 +58,11 @@ export function toast(msg, { ms = 2600, action, run } = {}) {
   if (action) toastBox.append(el("button", { type: "button", onclick: () => { hide(); run(); } }, action));
   clearTimeout(toastTimer); toastTimer = setTimeout(hide, action ? Math.max(ms, 7000) : ms);
 }
-export const fail = (e) => toast(e.message, { ms: 5000 });
+export function fail(e) {
+  const bar = $("offline");  // the red line of the gallery says the same, when it can be seen
+  if (e.offline && bar && !bar.closest("[inert]") && bar.checkVisibility() && !document.querySelector("dialog[open]")) return;
+  toast(e.message, { ms: 5000 });
+}
 
 export function note(text, kind = "", name = kind ? "triangle-alert" : "info") {
   return el("div", { className: `note ${kind}`.trim() }, icon(name), el("div", {}, text));
@@ -102,6 +107,14 @@ export async function busy(button, label, fn) {
   finally { button.disabled = false; button.replaceChildren(...old); }
 }
 
+// "Choose all", which becomes "choose none" when everything is chosen.
+export function allButton(button, on, none = "Откажи избора", all = "Избери всички") {
+  if (button.querySelector(".spin")) return;  // it is loading the rest
+  const label = on ? none : all;
+  button.replaceChildren(icon(on ? "square-check" : "square"), el("span", {}, label));
+  button.title = label; button.setAttribute("aria-label", label);  // the words are hidden in a narrow window
+}
+
 // ---------------------------------------------------------------- tags
 const SOURCE = { auto: "разпознато от модела", folder: "от името на папката", text: "по текста на снимката", file: "от файла с текста" };
 export const sourceText = (info) => (info ? info.note || SOURCE[info.source] || "" : "");
@@ -141,13 +154,29 @@ export const plural = (n, one, many) => (n === 1 ? `1 ${one}` : `${number(n)} ${
 export const photos = (n) => plural(n, "снимка", "снимки");
 export const nameOf = (path) => path.slice(path.lastIndexOf("/") + 1) || path;
 export const placeOf = (path) => path.slice(0, path.lastIndexOf("/")) || "/";
+// where a folder is, cut in front: the end is what tells two folders apart
+export function shortPlace(path) {
+  const place = placeOf(path), parts = place.split("/").filter(Boolean);
+  return parts.length > 2 ? `.../${parts.slice(-2).join("/")}` : place;
+}
+// a message of the server may or may not end with a dot
+export const sentence = (text) => (/[.!?]$/.test(text) ? text : `${text}.`);
+export const quoted = (text) => (text.includes('"') ? text : `"${text}"`);
+// "2023-08-20 18:00:00"; at midnight only the day is known
+const DAY = { day: "numeric", month: "long", year: "numeric" };
+const day = new Intl.DateTimeFormat("bg-BG", DAY), moment = new Intl.DateTimeFormat("bg-BG", { ...DAY, hour: "2-digit", minute: "2-digit" });
+export function dateText(text) {
+  const d = new Date((text || "").replace(" ", "T"));
+  return isNaN(d) ? text : (text.endsWith("00:00:00") ? day : moment).format(d);
+}
 // two phones may both have a folder "Camera": then the folder around it is a part of the name
 export function folderNames(paths) {
   const names = paths.map(nameOf);
   return names.map((n, i) => (names.indexOf(n) === names.lastIndexOf(n) ? n : `${nameOf(placeOf(paths[i]))}/${n}`));
 }
 export const splitTags = (s) => s.split(/[,;]/).map((x) => x.trim()).filter(Boolean);
-export const store = {  // private windows may refuse localStorage
-  get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
-  set(k, v) { try { localStorage.setItem(k, v); } catch (e) { /* not kept */ } },
-};
+const memory = (where) => ({  // private windows may refuse it
+  get(k) { try { return window[where].getItem(k); } catch (e) { return null; } },
+  set(k, v) { try { window[where].setItem(k, v); } catch (e) { /* not kept */ } },
+});
+export const store = memory("localStorage"), session = memory("sessionStorage");  // for good, and until the window is closed

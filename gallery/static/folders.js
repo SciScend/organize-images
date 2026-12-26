@@ -41,7 +41,7 @@ export function chooseFolder({ title = "Изберете папка", action = "
   path.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); open(path.value.trim(), false); } });
   const d = dialog({ title, className: "picker", width: "560px",
     body: [el("div", { className: "path row" }, el("div", { className: "grow" }, path),
-      btn({ label: "Отвори", title: "Покажи папката от полето (Enter)", onclick: () => open(path.value.trim(), false) })), list, line],
+      btn({ label: "Отвори", title: "Покажи папката от полето (Enter)", onclick: () => open(path.value.trim(), false) })), el("div", { className: "frame" }, list), line],
     footer: [btn({ label: "Отказ", kind: "quiet", onclick: () => d.close() }), ok] });
   open(start, true);
 }

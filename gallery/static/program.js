@@ -12,5 +12,5 @@ export async function quit() {
   } catch (e) { return fail(e); }
   alive.close();
   window.close();  // a window of the program closes; a normal browser tab may refuse
-  document.body.replaceChildren(el("main", { className: "empty" }, emptyState({ icon: "power", title: "Галерията е затворена", text: "Може да затворите и този прозорец." })));
+  document.body.replaceChildren($("icons"), el("main", { className: "empty" }, emptyState({ icon: "power", title: "Галерията е затворена", text: "Може да затворите и този прозорец." })));
 }

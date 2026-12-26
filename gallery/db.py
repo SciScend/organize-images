@@ -447,18 +447,20 @@ def delete_tags(conn: sqlite3.Connection, names: list[str]) -> int:
 _NEWEST = "COALESCE(i.taken, datetime(i.mtime, 'unixepoch')) DESC, i.path"
 
 
-def all_tags(conn: sqlite3.Connection, thumbs: int = 4) -> list[dict]:
+def all_tags(conn: sqlite3.Connection, thumbs: int = 4, folder: Folder = "") -> list[dict]:
     """Every tag that is on a photo in any folder, for putting the tags in order. `gone` of its photos
-    are not there now. `new`: Opus made it up and the user has not used the name yet. `thumbs` are the
+    are not there now, and `away` are outside the open folders. `new`: Opus made it up and the user has not used the name yet. `thumbs` are the
     first few photos, the ones that wait for an answer before the others."""
-    out = {r[0]: {"name": r[1], "count": r[2], "auto": r[3], "gone": r[4], "rules": r[5], "vocab": bool(r[6]), "new": bool(r[7]), "thumbs": []}
+    here, params = in_folder(folder)
+    out = {r[0]: {"name": r[1], "count": r[2], "auto": r[3], "gone": r[4], "away": r[5], "rules": r[6], "vocab": bool(r[7]), "new": bool(r[8]), "thumbs": []}
            for r in conn.execute(
         "SELECT t.id, t.name, COUNT(*), SUM(it.source != 'manual'), SUM(i.missing), "
+        f"SUM(i.missing = 0 AND NOT {here}), "
         "(SELECT COUNT(*) FROM text_rules WHERE tag = t.name), (SELECT COUNT(*) FROM vocab WHERE tag = t.name AND enabled = 1), "
         "SUM(it.source != 'file') = 0 AND MAX(it.image_id IN (SELECT image_id FROM ocr WHERE tags_by LIKE 'opus%')) "
         "AND t.name NOT IN (SELECT tag FROM vocab UNION SELECT tag FROM text_rules UNION SELECT tag FROM tag_alias) "
         "FROM tags t JOIN image_tags it ON it.tag_id = t.id JOIN images i ON i.id = it.image_id "
-        "GROUP BY t.id ORDER BY t.name")}
+        "GROUP BY t.id ORDER BY t.name", params)}
     for r in conn.execute(
         "SELECT tag_id, id, mtime, rotation FROM (SELECT it.tag_id, i.id, i.mtime, i.rotation, "
         f"ROW_NUMBER() OVER (PARTITION BY it.tag_id ORDER BY it.source = 'manual', {_NEWEST}) AS n "
@@ -478,11 +480,15 @@ def tag_photos(conn: sqlite3.Connection, name: str) -> list[dict]:
         f"WHERE t.name = ? AND i.missing = 0 ORDER BY it.source = 'manual', {_NEWEST}", (name,))]
 
 
-def affected(conn: sqlite3.Connection, names: list[str]) -> dict[str, int]:
-    """How many photos have any of these tags, and on how many of them one is set or confirmed by the user."""
+def affected(conn: sqlite3.Connection, names: list[str], folder: Folder = "") -> dict[str, int]:
+    """How many photos have any of these tags, on how many of them one is set or confirmed by the user,
+    and how many are outside the open folders."""
+    here, params = in_folder(folder)
     return dict(conn.execute(
-        "SELECT COUNT(DISTINCT it.image_id) AS photos, COUNT(DISTINCT CASE it.source WHEN 'manual' THEN it.image_id END) AS manual "
-        "FROM image_tags it JOIN tags t ON t.id = it.tag_id WHERE t.name IN (SELECT value FROM json_each(?))", (json.dumps(names),)).fetchone())
+        "SELECT COUNT(DISTINCT it.image_id) AS photos, COUNT(DISTINCT CASE it.source WHEN 'manual' THEN it.image_id END) AS manual, "
+        f"COUNT(DISTINCT CASE WHEN i.missing = 0 AND NOT {here} THEN i.id END) AS away "
+        "FROM image_tags it JOIN tags t ON t.id = it.tag_id JOIN images i ON i.id = it.image_id "
+        "WHERE t.name IN (SELECT value FROM json_each(?))", [*params, json.dumps(names)]).fetchone())
 
 
 def tag_counts(conn: sqlite3.Connection, folder: Folder = "", kind: str = "") -> list[dict]:
@@ -746,9 +752,19 @@ def rotate(conn: sqlite3.Connection, image_ids: list[int], degrees: int) -> dict
     with conn:
         conn.execute(f"UPDATE images SET rotation = ((rotation + ?) % 360 + 360) % 360 WHERE id IN ({marks})",
                      [int(degrees) // 90 * 90, *ids])
-        conn.execute(f"DELETE FROM embeddings WHERE image_id IN ({marks})", ids)
-        conn.execute(f"INSERT OR IGNORE INTO ocr_requests(image_id) SELECT image_id FROM ocr WHERE image_id IN ({marks})", ids)
-    return {r[0]: r[1] for r in conn.execute(f"SELECT id, rotation FROM images WHERE id IN ({marks})", ids)}
+        look_again(conn, ids)
+    return rotations(conn, ids)
+
+
+def look_again(conn: sqlite3.Connection, ids: list[int]) -> None:
+    """What was recognised in these photos was for another rotation."""
+    marks = ",".join("?" * len(ids))
+    conn.execute(f"DELETE FROM embeddings WHERE image_id IN ({marks})", ids)
+    conn.execute(f"INSERT OR IGNORE INTO ocr_requests(image_id) SELECT image_id FROM ocr WHERE image_id IN ({marks})", ids)
+
+
+def rotations(conn: sqlite3.Connection, ids: list[int]) -> dict[int, int]:
+    return {r[0]: r[1] for r in conn.execute(f"SELECT id, rotation FROM images WHERE id IN ({','.join('?' * len(ids))})", ids)}
 
 
 def turn(im: Image.Image, rotation: int) -> Image.Image:

@@ -803,6 +803,13 @@ def select_outside_list(w):
     w.search("Етикети")
 
 
+@screen()
+def select_all_tags(w):
+    select_all(w)
+    w.click("#bulkTags .rest")
+    w.p.wait_for_selector("dialog[open] .tag")
+
+
 # ---- tags
 
 @screen()
@@ -985,6 +992,23 @@ def text_short(w):
 
 
 @screen()
+def text_none(w):
+    """There is no text to put beside the photo, so the button does not look pressed and a message says why."""
+    w.go()
+    w.photo("Панорама")
+    w.click("#vDoc")
+    w.p.wait_for_selector(".toast span")
+
+
+@screen()
+def text_wide(w):
+    """The border was dragged far to the left in a bigger window."""
+    w.go()
+    w.p.evaluate("document.querySelector('#viewer').style.setProperty('--textw', '1620px')")
+    w.text("Договор Младост")
+
+
+@screen()
 def text_to_check(w):
     w.go()
     w.text("Проверка текст")
@@ -1154,7 +1178,7 @@ def walk(job: dict) -> list[dict]:
         with sync_playwright() as pw:
             browser = pw.chromium.launch(channel="chrome", args=["--disable-gpu"], ignore_default_args=["--hide-scrollbars"])
             context = browser.new_context(viewport=sizes[0], locale="bg-BG", reduced_motion="reduce", has_touch=job["touch"], is_mobile=job["touch"])
-            context.add_init_script("localStorage.clear(); window.close = () => {};")
+            context.add_init_script("localStorage.clear(); sessionStorage.clear(); window.close = () => {};")
             context.set_default_timeout(8000)
             page = context.new_page()
             page.on("dialog", lambda d: d.accept())

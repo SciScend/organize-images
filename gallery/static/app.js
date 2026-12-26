@@ -1,7 +1,7 @@
 // Start of the gallery page: loads the data and handles the keys that work everywhere.
 import { $, store } from "/static/ui.js";
-import { clearSelection, closeSide, loadRoots, loadTags, refreshAll, reload, state, undo } from "/static/gallery.js";
-import { viewerKey } from "/static/viewer.js";
+import { clearSelection, closeSide, loadRoots, loadTags, refreshAll, reload, restoreList, state, undo } from "/static/gallery.js";
+import { loadAgain, viewerKey } from "/static/viewer.js";
 import { onConnection, poll } from "/static/status.js";
 import { quit } from "/static/program.js";
 import { openSettings } from "/static/settings.js";
@@ -35,10 +35,10 @@ document.addEventListener("keydown", (e) => {
 });
 
 async function start() {
-  try { await loadRoots(); await loadTags(); } catch (e) { /* the list below shows the error */ }
+  try { await loadRoots(); restoreList(); await loadTags(); } catch (e) { /* the list below shows the error */ }
   await reload();
 }
-onConnection(() => (state.items.length ? Promise.all([loadRoots(), loadTags()]) : refreshAll()).catch(() => {}));
+onConnection(() => { loadAgain(); return (state.items.length ? Promise.all([loadRoots(), loadTags()]) : refreshAll()).catch(() => {}); });
 await start();
 if (matchMedia("(pointer: fine)").matches) $("q").focus();
 poll();

@@ -11,57 +11,60 @@
 <script type="module" src="/static/app.js"></script>
 </head>
 <body>
+<!-- icons.svg -->
 <div class="app" id="app">
   <aside class="sidebar" id="sidebar" aria-label="Библиотека">
     <div class="brand">
       <img src="/static/favicon.svg" width="24" height="24" alt="">
       <strong>Галерия</strong>
-      <button class="btn quiet only" id="sideClose" type="button" title="Затвори менюто" aria-label="Затвори менюто"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#x"/></svg></button>
+      <button class="btn quiet only" id="sideClose" type="button" title="Затвори менюто" aria-label="Затвори менюто"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
     </div>
+    <div class="sidescroll">
     <nav id="views" aria-label="Изгледи">
-      <button type="button" class="item" data-view=""><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#images"/></svg><span class="grow">Всички снимки</span><span class="n" data-count="all"></span></button>
-      <button type="button" class="item" data-view="untagged"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#tag"/></svg><span class="grow">Без тагове</span><span class="n" data-count="untagged"></span></button>
-      <button type="button" class="item" data-view="review"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#list-checks"/></svg><span class="grow">За преглед</span><span class="n" data-count="review"></span></button>
-      <button type="button" class="item" data-view="check_text"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#file-text"/></svg><span class="grow">Текст за проверка</span><span class="n" data-count="check_text"></span></button>
-      <button type="button" class="item" data-view="duplicates"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#copy"/></svg><span class="grow">Дублирани</span><span class="n" data-count="duplicates"></span></button>
-      <button type="button" class="item" id="openTags"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#tags"/></svg><span class="grow">Управление на таговете</span></button>
+      <button type="button" class="item" data-view=""><svg class="icon" aria-hidden="true"><use href="#i-images"/></svg><span class="grow">Всички снимки</span><span class="n" data-count="all"></span></button>
+      <button type="button" class="item" data-view="untagged"><svg class="icon" aria-hidden="true"><use href="#i-tag"/></svg><span class="grow">Без тагове</span><span class="n" data-count="untagged"></span></button>
+      <button type="button" class="item" data-view="review"><svg class="icon" aria-hidden="true"><use href="#i-list-checks"/></svg><span class="grow">За преглед</span><span class="n" data-count="review"></span></button>
+      <button type="button" class="item" data-view="check_text"><svg class="icon" aria-hidden="true"><use href="#i-file-text"/></svg><span class="grow">Текст за проверка</span><span class="n" data-count="check_text"></span></button>
+      <button type="button" class="item" data-view="duplicates"><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg><span class="grow">Дублирани</span><span class="n" data-count="duplicates"></span></button>
+      <button type="button" class="item" id="openTags"><svg class="icon" aria-hidden="true"><use href="#i-tags"/></svg><span class="grow">Управление на таговете</span></button>
     </nav>
     <section class="folders">
       <div class="sechead"><h2 id="folderHead">Папка</h2>
-        <button class="btn quiet s only" id="rescan" type="button" title="Пресканирай папката" aria-label="Пресканирай папката"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#refresh-cw"/></svg></button>
+        <button class="btn quiet s only" id="rescan" type="button" title="Пресканирай папката" aria-label="Пресканирай папката"><svg class="icon" aria-hidden="true"><use href="#i-refresh-cw"/></svg></button>
       </div>
       <ul id="folder"></ul>
       <button type="button" class="item small" id="skipped" hidden></button>
-      <button type="button" class="item" id="changeFolder"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#folder-open"/></svg><span class="grow" id="changeText">Смени папката</span></button>
+      <button type="button" class="item" id="changeFolder"><svg class="icon" aria-hidden="true"><use href="#i-folder-open"/></svg><span class="grow" id="changeText">Смени папката</span></button>
     </section>
     <section class="tagsec">
       <div class="sechead"><h2>Тагове</h2><span class="n" id="tagTotal"></span></div>
-      <div class="fieldbox"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#search"/></svg><input class="field" id="tagFilter" type="search" placeholder="Намери таг" aria-label="Намери таг в списъка"></div>
-      <ul id="tags"></ul>
+      <div class="fieldbox"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><input class="field" id="tagFilter" type="search" placeholder="Намери таг" aria-label="Намери таг в списъка"></div>
+      <ul id="tags" role="list" aria-label="Тагове"></ul>
     </section>
+    </div>
     <div class="sidefoot">
-      <button type="button" class="item" id="autoStatus"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#sparkles"/></svg><span class="grow"><span id="autoText">Автоматично тагване</span><span class="progress" id="autoBar" hidden><i></i></span></span></button>
-      <button type="button" class="item" id="openSettings"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#settings"/></svg><span class="grow">Настройки</span></button>
-      <button type="button" class="item" id="openHelp" aria-keyshortcuts="?"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#circle-question-mark"/></svg><span class="grow">Помощ и клавиши</span></button>
-      <button type="button" class="item" id="quit"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#power"/></svg><span class="grow">Затвори програмата</span></button>
+      <button type="button" class="item" id="autoStatus"><svg class="icon" aria-hidden="true"><use href="#i-sparkles"/></svg><span class="grow"><span id="autoText">Автоматично тагване</span><span class="progress" id="autoBar" hidden><i></i></span></span></button>
+      <button type="button" class="item" id="openSettings"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg><span class="grow">Настройки</span></button>
+      <button type="button" class="item" id="openHelp" aria-keyshortcuts="?"><svg class="icon" aria-hidden="true"><use href="#i-circle-question-mark"/></svg><span class="grow">Помощ и клавиши</span></button>
+      <button type="button" class="item" id="quit"><svg class="icon" aria-hidden="true"><use href="#i-power"/></svg><span class="grow">Затвори програмата</span></button>
     </div>
   </aside>
   <div class="shade" id="shade" hidden></div>
 
   <div class="content" id="content">
-    <div class="note err offline" id="offline" role="alert" hidden><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#unplug"/></svg><div>Няма връзка с галерията. Проверете дали програмата още работи. Страницата ще се свърже сама.</div></div>
-    <div class="note offline" id="kindNotice" hidden><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#info"/></svg><div class="grow">Документите вече получават предложения само по текста, правилата и папката. Отпаднаха <span id="kindDropped"></span> по външен вид, които чакаха преглед. Вашите и потвърдените тагове са същите.</div><button class="btn s" id="kindSettings" type="button">Настройки</button><button class="btn s" id="kindOk" type="button">Разбрах</button></div>
+    <div class="note err offline" id="offline" role="alert" hidden><svg class="icon" aria-hidden="true"><use href="#i-unplug"/></svg><div>Няма връзка с галерията. Проверете дали програмата още работи. Страницата ще се свърже сама.</div></div>
+    <div class="note offline" id="kindNotice" hidden><svg class="icon" aria-hidden="true"><use href="#i-info"/></svg><div class="grow">Документите вече получават предложения само по текста, правилата и папката. Отпаднаха <span id="kindDropped"></span> по външен вид, които чакаха преглед. Вашите и потвърдените тагове са същите.</div><button class="btn s" id="kindSettings" type="button">Настройки</button><button class="btn s" id="kindOk" type="button">Разбрах</button></div>
     <div class="note err offline" id="backupError" role="alert" hidden></div>
     <div class="note warn offline" id="absent" role="status" hidden></div>
     <div class="panes">
     <div class="pane" id="photoPane">
     <div class="topbar">
-      <button class="btn quiet only sideopen" id="sideOpen" type="button" title="Меню" aria-label="Меню"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#menu"/></svg></button>
+      <button class="btn quiet only sideopen" id="sideOpen" type="button" title="Меню" aria-label="Меню"><svg class="icon" aria-hidden="true"><use href="#i-menu"/></svg></button>
       <div class="fieldbox search" role="search">
-        <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#search"/></svg>
-        <input class="field" id="q" type="search" placeholder="Търси таг, папка или дума" aria-label="Търсене" aria-keyshortcuts="/" autocomplete="off" list="tagList">
-        <button class="btn quiet s only" id="qClear" type="button" title="Изчисти търсенето" aria-label="Изчисти търсенето" hidden><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#x"/></svg></button>
-        <button class="btn quiet s only" id="qHelp" type="button" title="Как се търси (?)" aria-label="Как се търси"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#circle-question-mark"/></svg></button>
+        <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
+        <input class="field" id="q" type="search" placeholder="Таг, папка или дума" aria-label="Търсене" aria-keyshortcuts="/" autocomplete="off" list="tagList">
+        <button class="btn quiet s only" id="qClear" type="button" title="Изчисти търсенето" aria-label="Изчисти търсенето" hidden><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
+        <button class="btn quiet s only" id="qHelp" type="button" title="Как се търси (?)" aria-label="Как се търси"><svg class="icon" aria-hidden="true"><use href="#i-circle-question-mark"/></svg></button>
       </div>
       <div class="segment" id="kinds" role="group" aria-label="Кои да се виждат">
         <button type="button" data-kind="" aria-pressed="true">Всички <span class="n" data-n="all"></span></button>
@@ -71,11 +74,10 @@
       </div>
     </div>
     <div class="viewhead">
-      <div class="titles"><h1 id="viewTitle">Всички снимки</h1><button class="btn quiet only s" id="likeStop" type="button" title="Към всички снимки (Esc)" aria-label="Към всички снимки" hidden><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#x"/></svg></button><span class="muted" id="count" role="status"></span></div>
-      <span class="gap"></span>
+      <div class="titles"><h1 id="viewTitle">Всички снимки</h1><button class="btn quiet only s" id="likeStop" type="button" hidden><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button><span class="muted" id="count" role="status"></span></div>
       <select class="field" id="byTag" aria-label="Преглед по таг" title="Всички снимки с едно предложение наведнъж" hidden></select>
-      <button class="btn primary" id="startReview" type="button" title="Снимка по снимка, само с клавишите" hidden><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#list-checks"/></svg><span>Преглед един по един</span></button>
-      <button class="btn quiet" id="selAll" type="button"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#square-check"/></svg><span>Избери всички</span></button>
+      <button class="btn primary" id="startReview" type="button" title="Снимка по снимка, само с клавишите" hidden><svg class="icon" aria-hidden="true"><use href="#i-list-checks"/></svg><span>Преглед един по един</span></button>
+      <button class="btn quiet" id="selAll" type="button" title="Избери всички" aria-label="Избери всички"><svg class="icon" aria-hidden="true"><use href="#i-square"/></svg><span>Избери всички</span></button>
       <select class="field" id="sort" aria-label="Подредба">
         <option value="newest">Най-нови първо</option>
         <option value="oldest">Най-стари първо</option>
@@ -90,24 +92,26 @@
     </main>
     <div class="bulk" id="decide" role="region" aria-label="Преглед по таг" hidden>
       <div class="line">
-        <button class="btn quiet only" id="decideStop" type="button" title="Към всички предложения (Esc)" aria-label="Към всички предложения"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#x"/></svg></button>
+        <button class="btn quiet only" id="decideStop" type="button" title="Към всички предложения (Esc)" aria-label="Към всички предложения"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
         <div class="grow"><strong id="decideTag"></strong> <span class="muted">Махнете отметката от грешните снимки.</span></div>
         <button class="btn primary" id="decideOk" type="button"></button>
       </div>
     </div>
     <div class="bulk" id="bulk" role="region" aria-label="Избрани снимки" hidden>
       <div class="line">
-        <button class="btn quiet only" id="selNone" type="button" title="Откажи избора (Esc)" aria-label="Откажи избора"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#x"/></svg></button>
+        <button class="btn quiet only" id="selNone" type="button" title="Откажи избора (Esc)" aria-label="Откажи избора"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
         <strong id="selCount" role="status"></strong>
         <button class="btn s" id="selHidden" type="button" hidden></button>
         <form class="addtag" id="bulkForm">
-          <input class="field" id="bulkTag" type="text" placeholder="Нови тагове, със запетая" aria-label="Нов таг за избраните снимки" list="tagList" autocomplete="off">
+          <input class="field" id="bulkTag" type="text" placeholder="Нови тагове" title="Няколко тага се разделят със запетая" aria-label="Нов таг за избраните снимки" list="tagList" autocomplete="off">
           <button class="btn primary" id="bulkAdd" type="submit">Добави</button>
         </form>
-        <button class="btn" id="bulkConfirm" type="button" title="Потвърди всички предложения на избраните снимки"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#check-check"/></svg><span>Потвърди предложенията</span></button>
+        <div class="acts">
+        <button class="btn" id="bulkConfirm" type="button" title="Потвърди всички предложения на избраните снимки" aria-label="Потвърди предложенията"><svg class="icon" aria-hidden="true"><use href="#i-check-check"/></svg><span>Потвърди предложенията</span></button>
         <select class="field" id="bulkKind" aria-label="Вид на избраните" title="Вид на избраните"><option value="">Вид...</option><option value="photo">Снимка</option><option value="document">Документ</option><option value="other">Друго</option><option value="auto">Автоматично</option></select>
-        <button class="btn" id="bulkRot" type="button" title="Завърти избраните надясно. Файловете не се променят."><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#rotate-cw"/></svg><span>Завърти</span></button>
-        <button class="btn" id="bulkOcr" type="button" title="Прочети текста на избраните снимки, за да се търси по него" hidden><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#scan-text"/></svg><span>Разпознай текста</span></button>
+        <button class="btn" id="bulkRot" type="button" title="Завърти избраните надясно. Файловете не се променят." aria-label="Завърти надясно"><svg class="icon" aria-hidden="true"><use href="#i-rotate-cw"/></svg><span>Завърти</span></button>
+        <button class="btn" id="bulkOcr" type="button" title="Прочети текста на избраните снимки, за да се търси по него" aria-label="Разпознай текста" hidden><svg class="icon" aria-hidden="true"><use href="#i-scan-text"/></svg><span>Разпознай текста</span></button>
+        </div>
       </div>
       <div class="tags" id="bulkTags"></div>
     </div>
@@ -116,34 +120,32 @@
     <div class="pane" id="tagPane" role="region" aria-labelledby="tmTitle" hidden>
       <div class="pane" id="tmList">
         <div class="topbar">
-          <button class="btn quiet only sideopen" id="tmSide" type="button" title="Меню" aria-label="Меню"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#menu"/></svg></button>
-          <div class="fieldbox search" role="search"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#search"/></svg><input class="field" id="tmFind" type="search" placeholder="Намери таг по име" aria-label="Намери таг по име" aria-keyshortcuts="/" autocomplete="off"></div>
+          <button class="btn quiet only sideopen" id="tmSide" type="button" title="Меню" aria-label="Меню"><svg class="icon" aria-hidden="true"><use href="#i-menu"/></svg></button>
+          <div class="fieldbox search" role="search"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><input class="field" id="tmFind" type="search" placeholder="Намери таг" aria-label="Намери таг по име" aria-keyshortcuts="/" autocomplete="off"></div>
           <div class="row filters" id="tmFilters" role="group" aria-label="Кои тагове да се виждат"></div>
         </div>
         <div class="viewhead">
           <div class="titles"><h1 id="tmTitle">Управление на таговете</h1><span class="muted" id="tmCount" role="status"></span></div>
-          <span class="gap"></span>
-          <button class="btn quiet" id="tmAll" type="button" title="Избери всички тагове в списъка"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#square-check"/></svg><span>Избери всички</span></button>
+          <button class="btn quiet" id="tmAll" type="button" title="Избери всички" aria-label="Избери всички"><svg class="icon" aria-hidden="true"><use href="#i-square"/></svg><span>Избери всички</span></button>
           <select class="field" id="tmSort" aria-label="Подредба на таговете"><option value="count">По брой</option><option value="name">По име</option></select>
-          <button class="btn quiet only" id="tmClose" type="button" title="Към снимките (Esc)" aria-label="Към снимките"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#x"/></svg></button>
+          <button class="btn quiet only" id="tmClose" type="button" title="Към снимките (Esc)" aria-label="Към снимките"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
         </div>
         <div class="scroller"><div class="tagcards" id="tmCards" role="list" aria-label="Тагове"></div><div class="empty" id="tmEmpty" hidden></div><div id="tmCardsEnd"></div></div>
         <div class="bulk" id="tmBar" role="region" aria-label="Избрани тагове" hidden>
           <div class="line">
-            <button class="btn quiet only" id="tmNone" type="button" title="Откажи избора (Esc)" aria-label="Откажи избора"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#x"/></svg></button>
+            <button class="btn quiet only" id="tmNone" type="button" title="Откажи избора (Esc)" aria-label="Откажи избора"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
             <div class="grow" role="status"><strong id="tmPicked"></strong> <span class="muted" id="tmTouched"></span></div>
             <button class="btn s" id="tmHidden" type="button" hidden></button>
-            <button class="btn" id="tmDelete" type="button"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#trash-2"/></svg>Изтрий</button>
-            <button class="btn primary" id="tmMerge" type="button">Слей в един</button>
+            <button class="btn" id="tmDelete" type="button"><svg class="icon" aria-hidden="true"><use href="#i-trash-2"/></svg>Изтрий</button>
+            <button class="btn primary" id="tmMerge" type="button"><span>Слей<span class="longer"> в един</span></span></button>
           </div>
         </div>
       </div>
       <div class="pane" id="tmOne" role="region" aria-labelledby="tmName" hidden>
         <div class="viewhead">
-          <button class="btn quiet" id="tmBack" type="button" title="Към всички тагове (Esc)" aria-label="Към всички тагове"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#arrow-left"/></svg><span>Тагове</span></button>
+          <button class="btn quiet" id="tmBack" type="button" title="Към всички тагове (Esc)" aria-label="Към всички тагове"><svg class="icon" aria-hidden="true"><use href="#i-arrow-left"/></svg><span>Тагове</span></button>
           <div class="titles"><h1 id="tmName"></h1><span class="muted" id="tmPhotos" role="status"></span></div>
-          <span class="gap"></span>
-          <button class="btn quiet" id="tmMarkAll" type="button"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#square-check"/></svg><span>Отбележи всички</span></button>
+          <button class="btn quiet" id="tmMarkAll" type="button" title="Отбележи всички" aria-label="Отбележи всички"><svg class="icon" aria-hidden="true"><use href="#i-square"/></svg><span>Отбележи всички</span></button>
         </div>
         <div class="scroller"><div class="tagphotos" id="tmGrid" role="list" aria-label="Снимки с този таг"></div><div class="empty" id="tmGone" hidden></div><div id="tmGridEnd"></div></div>
         <div class="bulk" id="tmAnswer" role="region" aria-label="Отговор за снимките">
@@ -161,24 +163,24 @@
 
 <div class="viewer" id="viewer" role="dialog" aria-modal="true" aria-labelledby="vName" tabindex="-1" hidden>
   <div class="vbar">
-    <button class="btn quiet" id="vClose" type="button" title="Към снимките (Esc)"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#arrow-left"/></svg><span>Снимки</span></button>
+    <button class="btn quiet" id="vClose" type="button" title="Към снимките (Esc)"><svg class="icon" aria-hidden="true"><use href="#i-arrow-left"/></svg><span>Снимки</span></button>
     <div class="vtitle"><h2 id="vName"></h2><span class="muted" id="vPos"></span></div>
     <div class="group" role="group" aria-label="Мащаб">
-      <button class="btn quiet only" id="vZoomOut" type="button" title="Намали (-)" aria-label="Намали"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#zoom-out"/></svg></button>
+      <button class="btn quiet only" id="vZoomOut" type="button" title="Намали (-)" aria-label="Намали"><svg class="icon" aria-hidden="true"><use href="#i-zoom-out"/></svg></button>
       <button class="btn quiet" id="vZoomLevel" type="button" title="Побери в екрана (0)">100%</button>
-      <button class="btn quiet only" id="vZoomIn" type="button" title="Увеличи (+)" aria-label="Увеличи"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#zoom-in"/></svg></button>
+      <button class="btn quiet only" id="vZoomIn" type="button" title="Увеличи (+)" aria-label="Увеличи"><svg class="icon" aria-hidden="true"><use href="#i-zoom-in"/></svg></button>
     </div>
     <div class="group" role="group" aria-label="Завъртане">
-      <button class="btn quiet only" id="vRotL" type="button" title="Завърти наляво (Shift+R)" aria-label="Завърти наляво"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#rotate-ccw"/></svg></button>
-      <button class="btn quiet only" id="vRotR" type="button" title="Завърти надясно (R)" aria-label="Завърти надясно"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#rotate-cw"/></svg></button>
+      <button class="btn quiet only" id="vRotL" type="button" title="Завърти наляво (Shift+R)" aria-label="Завърти наляво"><svg class="icon" aria-hidden="true"><use href="#i-rotate-ccw"/></svg></button>
+      <button class="btn quiet only" id="vRotR" type="button" title="Завърти надясно (R)" aria-label="Завърти надясно"><svg class="icon" aria-hidden="true"><use href="#i-rotate-cw"/></svg></button>
     </div>
-    <button class="btn quiet" id="vDoc" type="button" aria-pressed="false" title="Снимката и текстът един до друг, с редакция на текста (D)"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#columns-2"/></svg><span>Снимка и текст</span></button>
+    <button class="btn quiet" id="vDoc" type="button" aria-pressed="false" title="Снимката и текстът един до друг, с редакция на текста (D)"><svg class="icon" aria-hidden="true"><use href="#i-columns-2"/></svg><span>Снимка и текст</span></button>
   </div>
   <div class="stage" id="stage">
     <img id="vImg" alt="">
     <div class="note" id="vMsg" role="status" hidden></div>
-    <button class="btn only nav prev" id="vPrev" type="button" title="Предишна (стрелка наляво)" aria-label="Предишна снимка"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#chevron-left"/></svg></button>
-    <button class="btn only nav next" id="vNext" type="button" title="Следваща (стрелка надясно)" aria-label="Следваща снимка"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#chevron-right"/></svg></button>
+    <button class="btn only nav prev" id="vPrev" type="button" title="Предишна (стрелка наляво)" aria-label="Предишна снимка"><svg class="icon" aria-hidden="true"><use href="#i-chevron-left"/></svg></button>
+    <button class="btn only nav next" id="vNext" type="button" title="Следваща (стрелка надясно)" aria-label="Следваща снимка"><svg class="icon" aria-hidden="true"><use href="#i-chevron-right"/></svg></button>
   </div>
   <div class="grip" id="vGrip" role="separator" aria-orientation="vertical" aria-label="Ширина на текста" tabindex="0" title="Влачете, за да смените ширината на текста"></div>
   <div class="vpanel">
@@ -188,7 +190,7 @@
       <div class="tags" id="vTags"></div>
     </section>
     <section id="vSuggest" hidden>
-      <div class="sechead"><h3>Предложения</h3><button class="btn s" id="vConfirm" type="button" title="Потвърди всички предложения на тази снимка (C)"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#check-check"/></svg>Потвърди всички</button></div>
+      <div class="sechead"><h3>Предложения</h3><button class="btn s" id="vConfirm" type="button" title="Потвърди всички предложения на тази снимка (C)"><svg class="icon" aria-hidden="true"><use href="#i-check-check"/></svg>Потвърди всички</button></div>
       <ul class="suggestions" id="vSuggestions"></ul>
       <p class="keys small muted"><kbd class="kbd">Y</kbd> да <kbd class="kbd">N</kbd> не <kbd class="kbd">C</kbd> да за всички</p>
     </section>
@@ -205,18 +207,18 @@
         <button class="btn quiet s" id="vKindAuto" type="button" title="Програмата да реши наново">Автоматично</button>
       </div>
     </section>
-    <section class="vtextsec" id="vText"></section>
     <section class="vfile">
       <h3>Файл</h3>
       <dl id="vInfo"></dl>
-      <button class="btn s" id="vLike" type="button" title="Снимките, които приличат най-много на тази"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#images"/></svg>Покажи подобни</button>
-      <a class="btn s" id="vOpen" target="_blank" rel="noopener"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#external-link"/></svg>Отвори в нов раздел</a>
+      <button class="btn s" id="vLike" type="button" title="Снимките, които приличат най-много на тази"><svg class="icon" aria-hidden="true"><use href="#i-images"/></svg>Покажи подобни</button>
+      <a class="btn s" id="vOpen" target="_blank" rel="noopener"><svg class="icon" aria-hidden="true"><use href="#i-external-link"/></svg>Отвори в нов раздел</a>
     </section>
+    <section class="vtextsec" id="vText"></section>
   </div>
 </div>
 
 <dialog class="dialog settings" id="settings" aria-labelledby="setTitle">
-  <header><h2 id="setTitle">Настройки</h2><button class="btn quiet only" id="setClose" type="button" title="Затвори (Esc)" aria-label="Затвори"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#x"/></svg></button></header>
+  <header><h2 id="setTitle">Настройки</h2><button class="btn quiet only" id="setClose" type="button" title="Затвори (Esc)" aria-label="Затвори"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button></header>
   <div class="tabs" role="tablist" aria-label="Раздели">
       <button type="button" role="tab" id="tab_general" aria-controls="panel_general" data-tab="general">Предложения</button>
       <button type="button" role="tab" id="tab_vocab" aria-controls="panel_vocab" data-tab="vocab">Речник</button>
@@ -228,16 +230,16 @@
     <div id="setStatus"></div>
       <div role="tabpanel" id="panel_general" aria-labelledby="tab_general" data-panel="general" hidden>
         <h3>Откъде идват предложенията</h3>
-        <div class="setting"><label for="s_auto_enabled">Разпознаване</label><p>Моделът търси думите от речника във всяка снимка. Работи само на този компютър.</p><input type="checkbox" id="s_auto_enabled"></div>
-        <div class="setting"><label for="s_learn_enabled">Учене от вашите тагове</label><p>Таг, сложен ръчно на поне 3 снимки, се предлага за много подобни снимки. Иска включено разпознаване.</p><input type="checkbox" id="s_learn_enabled"></div>
-        <div class="setting"><label for="s_text_learn_enabled">Учене от текста</label><p>Таг, сложен ръчно на поне 3 прочетени документа, се предлага за документи с подобен текст.</p><input type="checkbox" id="s_text_learn_enabled"></div>
-        <div class="setting"><label for="s_folder_enabled">Имена на папки</label><p>Снимките в папка "Вила" получават предложение "вила".</p><input type="checkbox" id="s_folder_enabled"></div>
-        <div class="setting"><label for="s_by_kind_enabled">Различно според вида</label><p>Документите се тагват по текста, правилата и папката, а снимките по външния си вид. Другите, например картички, карти и екрани, се тагват и по двете. За модела почти всички листове си приличат и той предлага грешни тагове.</p><input type="checkbox" id="s_by_kind_enabled"></div>
+        <label class="setting"><span class="name" id="l_auto_enabled">Разпознаване</span><span class="about" id="d_auto_enabled">Моделът търси думите от речника във всяка снимка. Работи само на този компютър.</span><input type="checkbox" id="s_auto_enabled" aria-labelledby="l_auto_enabled" aria-describedby="d_auto_enabled"></label>
+        <label class="setting"><span class="name" id="l_learn_enabled">Учене от вашите тагове</span><span class="about" id="d_learn_enabled">Таг, сложен ръчно на поне 3 снимки, се предлага за много подобни снимки. Иска включено разпознаване.</span><input type="checkbox" id="s_learn_enabled" aria-labelledby="l_learn_enabled" aria-describedby="d_learn_enabled"></label>
+        <label class="setting"><span class="name" id="l_text_learn_enabled">Учене от текста</span><span class="about" id="d_text_learn_enabled">Таг, сложен ръчно на поне 3 прочетени документа, се предлага за документи с подобен текст.</span><input type="checkbox" id="s_text_learn_enabled" aria-labelledby="l_text_learn_enabled" aria-describedby="d_text_learn_enabled"></label>
+        <label class="setting"><span class="name" id="l_folder_enabled">Имена на папки</span><span class="about" id="d_folder_enabled">Снимките в папка "Вила" получават предложение "вила".</span><input type="checkbox" id="s_folder_enabled" aria-labelledby="l_folder_enabled" aria-describedby="d_folder_enabled"></label>
+        <label class="setting"><span class="name" id="l_by_kind_enabled">Различно според вида</span><span class="about" id="d_by_kind_enabled">Документите се тагват по текста, правилата и папката, а снимките по външния си вид. Другите, например картички, карти и екрани, се тагват и по двете. За модела почти всички листове си приличат и той предлага грешни тагове.</span><input type="checkbox" id="s_by_kind_enabled" aria-labelledby="l_by_kind_enabled" aria-describedby="d_by_kind_enabled"></label>
         <h3>Колко строго</h3>
-        <div class="setting"><label for="s_vocab_threshold">Разпознаване</label><p>Колко сигурен трябва да е моделът.</p><select class="field" id="s_vocab_threshold"><option value="0.03">Строго: по-малко, но по-точни</option><option value="0.01">Нормално</option><option value="0.003">Свободно: повече, но с грешки</option></select></div>
-        <div class="setting"><label for="s_learn_similarity">Учене от вашите тагове</label><p>Колко да си приличат снимките.</p><select class="field" id="s_learn_similarity"><option value="0.9">Строго: почти еднакви</option><option value="0.85">Нормално</option><option value="0.8">Свободно: и по-различни</option></select></div>
-        <div class="setting"><label for="s_text_learn_confidence">Учене от текста</label><p>Най-ниската увереност, която се предлага.</p><select class="field" id="s_text_learn_confidence"><option value="0.7">70%: по-малко, но по-точни</option><option value="0.5">50%: нормално</option><option value="0.35">35%: повече, но с грешки</option></select></div>
-        <div class="setting"><label for="s_max_auto_tags">Най-много тагове от речника</label><p>За една снимка.</p><select class="field" id="s_max_auto_tags"><option value="3">3</option><option value="5">5</option><option value="8">8</option></select></div>
+        <div class="setting"><label class="name" for="s_vocab_threshold">Разпознаване</label><p class="about">Колко сигурен трябва да е моделът.</p><select class="field" id="s_vocab_threshold"><option value="0.03">Строго: по-малко, но по-точни</option><option value="0.01">Нормално</option><option value="0.003">Свободно: повече, но с грешки</option></select></div>
+        <div class="setting"><label class="name" for="s_learn_similarity">Учене от вашите тагове</label><p class="about">Колко да си приличат снимките.</p><select class="field" id="s_learn_similarity"><option value="0.9">Строго: почти еднакви</option><option value="0.85">Нормално</option><option value="0.8">Свободно: и по-различни</option></select></div>
+        <div class="setting"><label class="name" for="s_text_learn_confidence">Учене от текста</label><p class="about">Най-ниската увереност, която се предлага.</p><select class="field" id="s_text_learn_confidence"><option value="0.7">70%: по-малко, но по-точни</option><option value="0.5">50%: нормално</option><option value="0.35">35%: повече, но с грешки</option></select></div>
+        <div class="setting"><label class="name" for="s_max_auto_tags">Най-много тагове от речника</label><p class="about">За една снимка.</p><select class="field" id="s_max_auto_tags"><option value="3">3</option><option value="5">5</option><option value="8">8</option></select></div>
         <details><summary>Как работи ученето от текста</summary><p>Три документа с таг "данъци вила" научават и другите данъчни документи за вилата. Думите от името на тага, които ги има в примерите, трябва да ги има и в текста. До предложението се вижда увереността, например 87%, и кои думи са общи.</p></details>
       </div>
       <div role="tabpanel" id="panel_vocab" aria-labelledby="tab_vocab" data-panel="vocab" hidden>
@@ -261,33 +263,33 @@
       </div>
       <div role="tabpanel" id="panel_text" aria-labelledby="tab_text" data-panel="text" hidden>
         <div id="ocrMissing" hidden></div>
-        <div class="setting"><label for="s_ocr_enabled">Чети текста автоматично</label><p>На български и английски, на този компютър. По-бавно е от останалото тагване.</p><input type="checkbox" id="s_ocr_enabled"></div>
-        <div class="setting"><label for="s_ocr_scope">Кои снимки</label><p>Всяка снимка се чете само веднъж.</p><select class="field" id="s_ocr_scope"><option value="tags">Документите, другите и тагнатите ръчно</option><option value="all">Всички снимки (бавно)</option></select></div>
-        <div class="setting"><label for="s_ocr_tags">И снимките с тези тагове</label><p>Няколко се разделят със запетая.</p><input class="field" type="text" id="s_ocr_tags" placeholder="документ, фактура, скрийншот" list="tagList"></div>
+        <label class="setting"><span class="name" id="l_ocr_enabled">Чети текста автоматично</span><span class="about" id="d_ocr_enabled">На български и английски, на този компютър. По-бавно е от останалото тагване.</span><input type="checkbox" id="s_ocr_enabled" aria-labelledby="l_ocr_enabled" aria-describedby="d_ocr_enabled"></label>
+        <div class="setting"><label class="name" for="s_ocr_scope">Кои снимки</label><p class="about">Всяка снимка се чете само веднъж.</p><select class="field" id="s_ocr_scope"><option value="tags">Документите, другите и тагнатите ръчно</option><option value="all">Всички снимки (бавно)</option></select></div>
+        <div class="setting"><label class="name" for="s_ocr_tags">И снимките с тези тагове</label><p class="about">Няколко се разделят със запетая.</p><input class="field" type="text" id="s_ocr_tags" placeholder="документ, фактура, скрийншот" list="tagList"></div>
         <div id="ocrInfo"></div>
-        <div class="setting"><label for="s_texts_dir">Папка за поправените текстове</label><p><span id="textsInfo"></span></p><input class="field" type="text" id="s_texts_dir" placeholder="по подразбиране: texts до базата"></div>
-        <div class="setting"><label for="s_opus_enabled">"Провери с Opus"</label><p>Бутон в "Снимка и текст". Изпраща снимката и текста ѝ на Claude (Anthropic), извън този компютър, но само за документа, за който го натиснете. <span id="opusInfo"></span></p><input type="checkbox" id="s_opus_enabled"></div>
+        <div class="setting"><label class="name" for="s_texts_dir">Папка за поправените текстове</label><p class="about"><span id="textsInfo"></span></p><input class="field" type="text" id="s_texts_dir" placeholder="по подразбиране: texts до базата"></div>
+        <label class="setting"><span class="name" id="l_opus_enabled">"Провери с Opus"</span><span class="about" id="d_opus_enabled">Бутон в "Снимка и текст". Изпраща снимката и текста ѝ на Claude (Anthropic), извън този компютър, но само за документа, за който го натиснете. <span id="opusInfo"></span></span><input type="checkbox" id="s_opus_enabled" aria-labelledby="l_opus_enabled" aria-describedby="d_opus_enabled"></label>
         <details><summary>Как се пазят текстовете</summary><p>Проверените и поправените текстове се пазят като .md файлове в тази папка, а не до снимките. Подпапките повтарят пълния път до снимката. Такъв текст се предпочита пред прочетения автоматично и не се чете наново.</p><p>Отделни снимки може да прочетете и при изключено автоматично четене: изберете ги и натиснете "Разпознай текста", или отворете снимката.</p></details>
       </div>
       <div role="tabpanel" id="panel_data" aria-labelledby="tab_data" data-panel="data" hidden>
         <h3>Резервни копия</h3>
         <p class="muted small">Програмата прави копие при стартиране, ако сте променили нещо, и преди всяко свое обновяване. В копието са таговете, правилата, речникът и настройките. Снимките не са в него.</p>
+        <div class="row"><button class="btn" id="copyNow" type="button"><svg class="icon" aria-hidden="true"><use href="#i-history"/></svg>Направи копие сега</button><span class="muted small grow" id="copiesDir"></span></div>
         <ul class="lines copies" id="copies"></ul>
-        <div class="row"><button class="btn" id="copyNow" type="button"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#history"/></svg>Направи копие сега</button><span class="muted small grow" id="copiesDir"></span></div>
         <h3>Експорт</h3>
         <p class="muted small">Един .zip файл с таговете (CSV), всичко ваше (JSON) и поправените текстове. Чете се и без галерията. В него има лични данни, затова го пазете.</p>
-        <div class="row"><a class="btn" id="export" href="/api/export" download><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#download"/></svg>Свали експорт</a></div>
+        <div class="row"><a class="btn" id="export" href="/api/export" download><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg>Свали експорт</a></div>
       </div>
   </div>
   <footer>
     <span class="muted small" id="setNote" role="status"></span>
-    <button class="btn quiet" id="setRun" type="button" title="Обработи новите снимки и преизчисли предложенията"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#refresh-cw"/></svg>Обнови таговете</button>
+    <button class="btn quiet" id="setRun" type="button" title="Обработи новите снимки и преизчисли предложенията"><svg class="icon" aria-hidden="true"><use href="#i-refresh-cw"/></svg>Обнови таговете</button>
     <button class="btn primary" id="setSave" type="button">Запази</button>
   </footer>
 </dialog>
 
 <dialog class="dialog help" id="help" aria-labelledby="helpTitle">
-  <header><h2 id="helpTitle">Помощ</h2><button class="btn quiet only" id="helpClose" type="button" title="Затвори (Esc)" aria-label="Затвори"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#x"/></svg></button></header>
+  <header><h2 id="helpTitle">Помощ</h2><button class="btn quiet only" id="helpClose" type="button" title="Затвори (Esc)" aria-label="Затвори"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button></header>
   <div class="body cols">
     <section><h3>Търсене</h3>
       <dl>
@@ -306,26 +308,26 @@
         <dt><span class="tag"><span class="main">вила</span></span></dt><dd>ваш или потвърден таг</dd>
         <dt><span class="tag suggest"><span class="main">вила <span class="n">87%</span></span></span></dt><dd>предложение на програмата; клик го потвърждава</dd>
         <dt><span class="tag suggest"><span class="main">вила <span class="n low">52%</span></span></span></dt><dd>ниска увереност, под 65%</dd>
-        <dt><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#x"/></svg></dt><dd>маха тага и той не се предлага пак за тази снимка</dd>
+        <dt><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></dt><dd>маха тага и той не се предлага пак за тази снимка</dd>
       </dl>
       <p class="small muted">Клик върху потвърдено предложение го връща за преглед.</p>
     </section>
     <section><h3>В галерията</h3>
       <dl>
         <dt><kbd class="kbd">/</kbd></dt><dd>търсене</dd>
-        <dt><kbd class="kbd"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#arrow-left"/></svg></kbd> <kbd class="kbd"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#arrow-right"/></svg></kbd></dt><dd>друга снимка, също нагоре и надолу</dd>
+        <dt><kbd class="kbd"><svg class="icon" aria-hidden="true"><use href="#i-arrow-left"/></svg></kbd> <kbd class="kbd"><svg class="icon" aria-hidden="true"><use href="#i-arrow-right"/></svg></kbd></dt><dd>друга снимка, също нагоре и надолу</dd>
         <dt><kbd class="kbd">Enter</kbd></dt><dd>отваря снимката</dd>
         <dt><kbd class="kbd">Интервал</kbd></dt><dd>избира снимката, с Shift избира поредица</dd>
         <dt><kbd class="kbd">Shift</kbd> + клик</dt><dd>избира поредица</dd>
         <dt><kbd class="kbd">Ctrl</kbd> + клик</dt><dd>избира снимка или добавя таг към търсенето</dd>
         <dt><kbd class="kbd">Esc</kbd></dt><dd>отказва избора</dd>
-        <dt><kbd class="kbd">Ctrl</kbd> <kbd class="kbd">Z</kbd></dt><dd>отменя последната промяна на тагове, после по-предната</dd>
+        <dt><kbd class="kbd">Ctrl</kbd> <kbd class="kbd">Z</kbd></dt><dd>отменя последната промяна: тагове, вид, завъртане; после по-предната</dd>
         <dt><kbd class="kbd">?</kbd></dt><dd>тази помощ</dd>
       </dl>
     </section>
     <section><h3>В отворена снимка</h3>
       <dl>
-        <dt><kbd class="kbd"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#arrow-left"/></svg></kbd> <kbd class="kbd"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#arrow-right"/></svg></kbd></dt><dd>предишна и следваща</dd>
+        <dt><kbd class="kbd"><svg class="icon" aria-hidden="true"><use href="#i-arrow-left"/></svg></kbd> <kbd class="kbd"><svg class="icon" aria-hidden="true"><use href="#i-arrow-right"/></svg></kbd></dt><dd>предишна и следваща</dd>
         <dt><kbd class="kbd">+</kbd> <kbd class="kbd">-</kbd> <kbd class="kbd">0</kbd></dt><dd>мащаб, също с колелцето и с двоен клик</dd>
         <dt><kbd class="kbd">Shift</kbd> <kbd class="kbd">стрелки</kbd></dt><dd>местят увеличената снимка, също с влачене</dd>
         <dt><kbd class="kbd">R</kbd> , <kbd class="kbd">Shift</kbd> <kbd class="kbd">R</kbd></dt><dd>завърта надясно, наляво</dd>

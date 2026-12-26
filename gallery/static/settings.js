@@ -1,6 +1,6 @@
 // The settings window. "Vocabulary" and "Rules" save each change at once; the other two tabs wait for "Save".
-import { $, api, ask, btn, busy, confirmAsk, el, fail, note, photos, plural, toast } from "/static/ui.js";
-import { needle, setView } from "/static/gallery.js";
+import { $, api, ask, btn, busy, confirmAsk, dateText, el, fail, note, photos, plural, toast } from "/static/ui.js";
+import { closeSide, needle, setView } from "/static/gallery.js";
 import { autoInfo, ocrInfo, poll, setInfo } from "/static/status.js";
 
 const KEYS = ["auto_enabled", "learn_enabled", "folder_enabled", "vocab_threshold", "learn_similarity", "max_auto_tags",
@@ -13,6 +13,7 @@ const dirty = () => JSON.stringify(values()) !== saved;
 
 export async function openSettings(name) {
   let vocab, rules, claude;
+  closeSide();
   try {
     const [auto, v, r] = await Promise.all([api("/api/auto"), api("/api/vocab"), api("/api/rules")]);
     setInfo(auto.status, auto.ocr); claude = auto.claude; vocab = v; rules = r;
@@ -107,7 +108,7 @@ function renderVocab(list) {
     const remove = async () => {
       try { renderVocab((await api("/api/vocab/remove", { tag: v.tag })).vocab); toast(`Изтрита е думата "${v.tag}"`, { action: "Отмени", run: undo }); $("vNewTag").focus(); } catch (e) { fail(e); }
     };
-    return el("li", {}, on, el("strong", { className: "a" }, v.tag), prompt, btn({ icon: "trash-2", kind: "quiet", small: true, title: `Изтрий от речника: ${v.tag}`, onclick: remove }));
+    return el("li", {}, el("label", { className: "a" }, on, el("strong", {}, v.tag)), prompt, btn({ icon: "trash-2", kind: "quiet", small: true, title: `Изтрий от речника: ${v.tag}`, onclick: remove }));
   }));
   if (!list.length) $("vocab").append(el("li", {}, el("p", { className: "muted" }, "Речникът е празен. Добавете дума, която моделът да търси.")));
 }
@@ -145,12 +146,11 @@ $("rForm").onsubmit = async (e) => {
 };
 
 // ---------------------------------------------------------------- copies
-const when = new Intl.DateTimeFormat("bg-BG", { day: "numeric", month: "long", year: "numeric", hour: "2-digit", minute: "2-digit" });
 const size = (n) => (n < 1e6 ? `${Math.max(1, Math.round(n / 1e3))} KB` : `${(n / 1e6).toLocaleString("bg-BG", { maximumFractionDigits: 1 })} MB`);
 function renderCopies({ copies, folder, error }) {
   if (folder) $("copiesDir").textContent = `Папка: ${folder}`;
   $("copies").replaceChildren(...(error ? [el("li", {}, note(error, "err"))] : []), ...copies.map((c) => {
-    const date = when.format(new Date(c.made.replace(" ", "T")));
+    const date = dateText(c.made);
     return el("li", { title: c.path }, el("div", { className: "a" }, el("strong", {}, date), el("div", { className: "muted small" }, `${c.title}, ${size(c.size)}`)),
       el("span", { className: "b small" }, `${plural(c.tags, "ваш таг", "ваши тага")} на ${photos(c.photos)}`),
       btn({ label: "Върни", icon: "undo-2", small: true, title: `Върни копието от ${date}`, onclick: () => goBack(c, date) }));

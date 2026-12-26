@@ -1,6 +1,6 @@
 // "Управление на таговете": what photos stand behind every tag, a new name, merging, deleting,
 // and all photos of one tag with the wrong ones taken out at once. All of it can be taken back.
-import { $, api, btn, confirmAsk, dialog, el, emptyState, fail, icon, keepFocus, number, percent, photos, plural, sourceText, store, toast } from "/static/ui.js";
+import { $, allButton, api, btn, confirmAsk, dialog, el, emptyState, fail, icon, keepFocus, number, percent, photos, plural, sourceText, store, toast } from "/static/ui.js";
 import { closeSide, imageUrl, loadTags, refreshLoaded, showScreen, sizeOf, state, thumbUrl, undo } from "/static/gallery.js";
 import { pollSoon } from "/static/status.js";
 
@@ -11,6 +11,9 @@ let one = null;      // the opened tag: { name, items, last }
 let last = null;     // the last picked tag, for Shift
 const picked = new Set(), wrong = new Set(), filters = new Set();
 const FILTERS = { new: ["Нови от Opus", (t) => t.new], auto: ["С непотвърдени", (t) => t.auto], single: ["Само на 1 снимка", (t) => t.count === 1] };
+// a tag is one for all folders, so an action on it also reaches photos that are not in the gallery now
+const OUTSIDE = "извън отворените папки";
+const awayText = (n) => (n ? ` ${n === 1 ? "1 от тях е" : `${number(n)} от тях са`} ${OUTSIDE}.` : "");
 const manyTags = (n) => plural(n, "таг", "тага");
 const byName = (a, b) => a.name.localeCompare(b.name, "bg");
 
@@ -111,7 +114,7 @@ function tagCard(t) {
   const foot = editing === t.name ? editForm(t) : el("div", { className: "foot" }, check,
     el("div", { className: "what", onclick: () => openTag(t.name) }, el("strong", {}, t.name),
       el("span", { className: "muted", title: t.gone ? "Липсващите са в премахната папка, изтрити са или дискът им не е свързан" : null },
-        photos(t.count), t.gone ? `, ${number(t.gone)} липсват` : "", t.auto ? ", " : ""),
+        photos(t.count), t.away ? `, ${number(t.away)} ${OUTSIDE}` : "", t.gone ? `, ${plural(t.gone, "липсва", "липсват")}` : "", t.auto ? ", " : ""),
       t.auto ? el("span", { className: "badge" }, `${number(t.auto)} за преглед`) : null,
       t.new ? el("span", { className: "badge new" }, icon("sparkles", "s"), "Нов от Opus") : null),
     btn({ icon: "pencil", kind: "quiet", small: true, title: `Преименувай (F2): ${t.name}`, "data-key": `edit:${t.name}`, onclick: () => edit(t.name) }),
@@ -139,9 +142,11 @@ function pick(t, range) {
   toggle(picked, names, i, names.indexOf(last), range); last = t.name;
   syncPicked();
 }
+const allPicked = () => shown.length > 0 && shown.every((t) => picked.has(t.name));
 let asked = 0;
 async function syncPicked() {
   grid.mark();
+  allButton($("tmAll"), allPicked());
   const names = [...picked], mine = ++asked, hidden = names.filter((n) => !shown.some((t) => t.name === n));
   if (!names.length && $("tmBar").contains(document.activeElement)) grid.focus(last);
   $("tmBar").hidden = !names.length;
@@ -189,7 +194,7 @@ async function rename(t, typed) {
   const to = clean(typed), other = tags.find((x) => x.name === to);
   if (!to || to === t.name) return stopEdit(true);
   if (other && !(await confirmAsk(`Да се слее ли "${t.name}" с "${to}"?`,
-    `Вече има таг "${to}" на ${photos(other.count)}. Той ще замени "${t.name}" на ${photos(t.count)}.`, "Слей", "primary"))) return;
+    `Вече има таг "${to}" на ${photos(other.count)}. Той ще замени "${t.name}" на ${photos(t.count)}.${awayText(t.away)}`, "Слей", "primary"))) return;
   await change("rename", { old: t.name, new: to }, other ? `"${t.name}" е слят с "${to}"` : `"${t.name}" вече е "${to}"`, to);
 }
 async function remove(names) {
@@ -198,7 +203,7 @@ async function remove(names) {
   const single = names.length === 1, list = names.slice(0, 12).map((x) => `"${x}"`).join(", ") + (names.length > 12 ? ` и още ${names.length - 12}` : "");
   const mine = n.manual ? ` На ${number(n.manual)} от тях ${single ? "тагът е сложен или потвърден" : "има таг, сложен или потвърден"} от вас.` : "";
   if (!(await confirmAsk(single ? `Да се изтрие ли ${list}?` : `Да се изтрият ли ${manyTags(names.length)}?`,
-    `${single ? "" : `${list}\n\n`}Засяга ${photos(n.photos)}.${mine} Самите снимки остават, а ${single ? "тагът няма" : "таговете няма"} да се ${single ? "предлага" : "предлагат"} пак.`, "Изтрий"))) return;
+    `${single ? "" : `${list}\n\n`}Засяга ${photos(n.photos)}.${awayText(n.away)}${mine} Самите снимки остават, а ${single ? "тагът няма" : "таговете няма"} да се ${single ? "предлага" : "предлагат"} пак.`, "Изтрий"))) return;
   const next = shown.find((t, i) => !names.includes(t.name) && i > shown.findIndex((x) => x.name === names[0])) || shown.find((t) => !names.includes(t.name));
   await change("delete", { tags: names }, single ? `${list} е изтрит от ${photos(n.photos)}` : `${manyTags(names.length)} са изтрити от ${photos(n.photos)}`, next && next.name);
 }
@@ -206,10 +211,10 @@ function merge(names) {
   const mine = names.map((n) => tags.find((t) => t.name === n)).filter(Boolean).sort((a, b) => b.count - a.count || byName(a, b));
   const other = el("input", { className: "field", type: "text", placeholder: "Друго име", "aria-label": "Друго име", autocomplete: "off", list: "tagList" });
   const line = el("p", { className: "touched", role: "status" }), radios = [];
-  const choice = (value, ...inside) => {
-    const r = el("input", { type: "radio", name: "into", value, id: `into${radios.length}`, onchange: () => count() });
+  const choice = (value, name, beside) => {
+    const r = el("input", { type: "radio", name: "into", value, onchange: () => count() });
     radios.push(r);
-    return el("li", {}, r, ...inside);
+    return el("li", {}, el("label", { className: name ? "name" : "" }, r, name), beside);
   };
   const into = () => { const r = radios.find((x) => x.checked); return r === radios[radios.length - 1] ? clean(other.value) : r.value; };
   let turn = 0;
@@ -220,14 +225,14 @@ function merge(names) {
     try {
       const n = await api("/api/tags/affected", { tags: old });
       const there = !names.includes(to) && tags.find((t) => t.name === to);
-      if (now === turn) line.textContent = `Засяга ${photos(n.photos)}: ${old.length === 1 ? "другият таг" : `другите ${manyTags(old.length)}`} на тях ${old.length === 1 ? "става" : "стават"} "${to}".`
+      if (now === turn) line.textContent = `Засяга ${photos(n.photos)}: ${old.length === 1 ? "другият таг" : `другите ${manyTags(old.length)}`} на тях ${old.length === 1 ? "става" : "стават"} "${to}".${awayText(n.away)}`
         + (there ? ` Вече има такъв таг, на ${photos(there.count)}.` : "");
     } catch (e) { if (now === turn) line.textContent = e.message; }
   }
   const go = () => { const to = into(); if (!to) return other.focus(); d.close(); change("merge", { tags: names, into: to }, `${manyTags(names.length)} са слети в "${to}"`, to); };
   const ok = btn({ label: "Слей", kind: "primary", onclick: go });
-  const rows = mine.map((t, i) => choice(t.name, el("label", { htmlFor: `into${i}` }, t.name), el("span", { className: "muted small" }, photos(t.count))));
-  rows.push(choice("", other));
+  const rows = mine.map((t) => choice(t.name, t.name, el("span", { className: "muted small" }, photos(t.count))));
+  rows.push(choice("", null, other));
   radios[radios.length - 1].setAttribute("aria-label", "Друго име");
   other.onfocus = other.oninput = () => { radios[radios.length - 1].checked = true; count(); };
   other.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); go(); } });
@@ -289,7 +294,7 @@ async function openTag(name) {
 function renderOne(fresh) {
   const t = tags.find((x) => x.name === one.name);
   $("tmName").textContent = one.name;
-  $("tmPhotos").textContent = photos(one.items.length) + (t && t.gone ? `, още ${number(t.gone)} липсват` : "");
+  $("tmPhotos").textContent = photos(one.items.length) + (t && t.away ? `, ${number(t.away)} ${OUTSIDE}` : "") + (t && t.gone ? `, още ${plural(t.gone, "липсва", "липсват")}` : "");
   wall.show(one.items, fresh);
   $("tmGone").hidden = !!one.items.length;
   $("tmAnswer").hidden = $("tmMarkAll").hidden = !one.items.length;
@@ -302,8 +307,8 @@ function syncWrong() {
   const n = wrong.size, left = rest().length;
   $("tmHint").textContent = n ? plural(n, "отбелязана снимка", "отбелязани снимки") : "Отбележете снимките, на които тагът не е верен.";
   $("tmRemove").textContent = n ? `Махни от ${number(n)}` : "Махни"; $("tmRemove").disabled = !n;
-  $("tmConfirm").textContent = left ? `Потвърди останалите ${number(left)}` : "Потвърди останалите"; $("tmConfirm").disabled = !left;
-  $("tmMarkAll").querySelector("span").textContent = n && n === one.items.length ? "Откажи всички" : "Отбележи всички";
+  $("tmConfirm").replaceChildren(el("span", {}, "Потвърди", el("span", { className: "longer" }, " останалите"), left ? ` ${number(left)}` : "")); $("tmConfirm").disabled = !left;
+  allButton($("tmMarkAll"), n > 0 && n === one.items.length, "Откажи избора", "Отбележи всички");
 }
 function mark(p, range) {
   const ids = one.items.map((x) => x.id), i = ids.indexOf(p.id);
@@ -374,7 +379,7 @@ $("tmSort").value = store.get("tagSort") || "count";
 $("tmSort").onchange = () => { store.set("tagSort", $("tmSort").value); render(true); };
 $("tmFind").oninput = () => { if (editing) stopEdit(); render(true); };
 $("tmFind").addEventListener("keydown", (e) => { if (e.key === "ArrowDown") { e.preventDefault(); grid.focus(); } });
-$("tmAll").onclick = () => { shown.forEach((t) => picked.add(t.name)); syncPicked(); };
+$("tmAll").onclick = () => { if (allPicked()) picked.clear(); else shown.forEach((t) => picked.add(t.name)); syncPicked(); };
 $("tmNone").onclick = () => { picked.clear(); syncPicked(); };
 $("tmDelete").onclick = () => remove([...picked]);
 $("tmMerge").onclick = () => merge([...picked]);

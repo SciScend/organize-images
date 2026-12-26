@@ -504,6 +504,34 @@ class UndoTest(Server):
             self.ok("/api/undo", {})
             self.assertEqual(self.state(), before)
 
+    def test_a_turn_is_taken_back_in_its_place(self):
+        """Tag, turn, tag: every step back is the last one that is left."""
+        a, b, _ = self.ids
+        turned = lambda: db.rotations(self.c, [a, b])
+        db.rotate(self.c, [b], 180)
+        self.ok("/api/tags/add", {"ids": [a], "tags": "нов"})
+        step = self.ok("/api/rotate", {"ids": [a, b], "degrees": 90})
+        self.assertEqual(step["rotation"], {str(a): 90, str(b): 270})
+        self.ok("/api/tags/add", {"ids": [a], "tags": "друг"})
+        self.assertEqual(self.ask("/api/undo", {"id": step["undo"]})[0], 400)  # the tag is newer
+        self.assertEqual(self.ok("/api/undo", {})["rotation"], {})
+        with self.c:
+            self.c.execute("INSERT INTO embeddings(image_id, model, mtime, vec) VALUES (?, 'm', 0, x'00')", (a,))
+        back = self.ok("/api/undo", {})
+        self.assertEqual((back["label"], back["rotation"], back["tags"]), ("завъртане", {str(a): 0, str(b): 180}, {}))
+        self.assertEqual(turned(), {a: 0, b: 180})
+        self.assertEqual(self.c.execute("SELECT COUNT(*) FROM embeddings").fetchone()[0], 0)  # it is looked at again
+        self.assertIn("нов", db.tags_for(self.c, [a])[a]["tags"])
+        self.ok("/api/undo", {})
+        self.assertNotIn("нов", db.tags_for(self.c, [a])[a]["tags"])
+
+    def test_a_photo_that_is_gone_is_told_from_a_broken_one(self):
+        a, b, _ = self.ids
+        self.ok("/api/rotate", {"ids": [a, b], "degrees": 90})
+        (self.pics / "a.jpg").unlink()
+        (self.pics / "b.jpg").write_bytes(b"x")
+        self.assertEqual([self.ask(f"/{what}/{i}")[0] for i in (a, b) for what in ("image", "thumb")], [404, 404, 500, 500])
+
     def test_answers_for_one_tag_on_many_photos(self):
         """The review by tag: some photos are a yes and some a no, and it is one step back."""
         with self.c:
