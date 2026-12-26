@@ -41,6 +41,7 @@ export async function poll() {
     const changed = before && ["ready", "disabled"].includes(st.state) && st.updated !== updated;
     if (changed) {
       await loadTags(); await refreshLoaded();
+      window.dispatchEvent(new Event("tags-changed"));
       if (state.viewIndex >= 0 && !textDirty()) renderViewerText();
     }
     settingsStatus(changed);

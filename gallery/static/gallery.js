@@ -8,6 +8,7 @@ const TAGS_ON_CARD = 5;
 export const state = {
   items: [], byId: new Map(), total: 0, loading: false, done: false, failed: false, reqId: 0, listId: 0,
   view: "", kind: store.get("kind") || "", selected: new Map(), lastClicked: null, viewIndex: -1, tags: [], folder: null, counts: {}, marks: [],
+  screen: "",   // "tags" while the tags are put in order (tags.js) over the photos
   suggest: "",  // the tag of the review by tag
   like: null,   // the photo whose similar ones are shown
   touched: new Set(),  // photos changed since the list was loaded; they may not be in it any more
@@ -121,7 +122,14 @@ export function showSimilar(it) {
   if (state.kind) { state.kind = ""; store.set("kind", ""); loadTags().catch(() => {}); }
   return setView("", it);
 }
+// Another screen in the place of the photos. They keep their layout and scroll position behind it.
+export function showScreen(name) {
+  state.screen = name;
+  $("tagPane").hidden = !name; $("photoPane").inert = !!name; $("photoPane").classList.toggle("behind", !!name);
+  renderViews();
+}
 export function setView(view, like = null) {
+  if (state.screen) showScreen("");
   state.like = like;
   if (state.suggest) { state.suggest = ""; state.selected.clear(); syncSelection(); }
   state.view = view;
@@ -144,7 +152,8 @@ function renderByTag() {
 export function search(q) { $("q").value = q; return reload(); }
 function renderViews() {
   renderByTag();
-  document.querySelectorAll("#views [data-view]").forEach((b) => b.setAttribute("aria-current", b.dataset.view === state.view));
+  document.querySelectorAll("#views [data-view]").forEach((b) => b.setAttribute("aria-current", !state.screen && b.dataset.view === state.view));
+  $("openTags").setAttribute("aria-current", state.screen === "tags");
   $("viewTitle").textContent = title();
   document.querySelector("#views [data-view=check_text]").hidden = state.kind === "photo" && state.view !== "check_text" && !state.counts.check_text;
   document.querySelectorAll("#views [data-count]").forEach((s) => { const n = state.counts[s.dataset.count]; s.textContent = n == null ? "" : number(n); });
@@ -510,6 +519,7 @@ export async function loadTags() {
   renderTagList(); renderViews();
 }
 function searchTag(name, add) {
+  if (state.screen) showScreen("");
   const now = terms(), n = needle(name), on = now.includes(n);
   if (!add) { closeSide(); state.like = null; }
   if (state.view === "untagged") { state.view = ""; renderViews(); }  // a tag cannot be found among photos without tags
@@ -563,14 +573,14 @@ export function otherFolder(now) {
 }
 // the start screen; "replace" keeps no history, and only a window without history may close itself
 const changeFolder = () => location.replace("/start");
-export async function refreshAll() { await loadRoots(); await loadTags(); await reload(); }
+export async function refreshAll() { await loadRoots(); await loadTags(); await reload(); window.dispatchEvent(new Event("tags-changed")); }
 
 // ---------------------------------------------------------------- the side on small screens
 export function closeSide() {
   if (!$("sidebar").classList.contains("show")) return;
-  $("sidebar").classList.remove("show"); $("shade").hidden = true; $("content").inert = false; $("sideOpen").focus();
+  $("sidebar").classList.remove("show"); $("shade").hidden = true; $("content").inert = false; $(state.screen ? "tmSide" : "sideOpen").focus();
 }
-$("sideOpen").onclick = () => { $("sidebar").classList.add("show"); $("shade").hidden = false; $("content").inert = true; $("sideClose").focus(); };
+$("sideOpen").onclick = $("tmSide").onclick = () => { $("sidebar").classList.add("show"); $("shade").hidden = false; $("content").inert = true; $("sideClose").focus(); };
 $("sideClose").onclick = closeSide;
 $("shade").onclick = closeSide;
 matchMedia("(min-width: 901px)").addEventListener("change", closeSide);

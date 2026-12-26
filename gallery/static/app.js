@@ -5,7 +5,7 @@ import { viewerKey } from "/static/viewer.js";
 import { onConnection, poll } from "/static/status.js";
 import { quit } from "/static/program.js";
 import { openSettings } from "/static/settings.js";
-import "/static/tags.js";
+import { tagsBack, tagsFind } from "/static/tags.js";
 
 function openHelp() { closeSide(); $("help").showModal(); }
 $("openHelp").onclick = openHelp;
@@ -22,12 +22,13 @@ document.addEventListener("keydown", (e) => {
   if (document.querySelector("dialog[open]")) return;  // the dialog has its own keys
   if (!field && !e.ctrlKey && !e.metaKey && !e.altKey) {
     if (e.key === "?" || (e.code === "Slash" && e.shiftKey)) { e.preventDefault(); return openHelp(); }
-    if (state.viewIndex < 0 && (e.key === "/" || e.code === "Slash")) { e.preventDefault(); closeSide(); $("q").focus(); return $("q").select(); }
+    if (state.viewIndex < 0 && (e.key === "/" || e.code === "Slash")) { e.preventDefault(); closeSide(); return state.screen ? tagsFind() : ($("q").focus(), $("q").select()); }
   }
   if (state.viewIndex >= 0) return viewerKey(e);
   if (e.key !== "Escape") return;
   if ($("sidebar").classList.contains("show")) closeSide();
   else if (e.target.type === "search" && e.target.value) return;  // the browser clears the field
+  else if (state.screen) tagsBack();
   else if (state.suggest) $("decideStop").click();
   else if (state.selected.size) clearSelection();
   else if (state.like) $("likeStop").click();

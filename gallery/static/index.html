@@ -23,6 +23,7 @@
       <button type="button" class="item" data-view="untagged"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#tag"/></svg><span class="grow">Без тагове</span><span class="n" data-count="untagged"></span></button>
       <button type="button" class="item" data-view="review"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#list-checks"/></svg><span class="grow">За преглед</span><span class="n" data-count="review"></span></button>
       <button type="button" class="item" data-view="check_text"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#file-text"/></svg><span class="grow">Текст за проверка</span><span class="n" data-count="check_text"></span></button>
+      <button type="button" class="item" id="openTags"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#tags"/></svg><span class="grow">Управление на таговете</span></button>
     </nav>
     <section class="folders">
       <div class="sechead"><h2>Папка</h2>
@@ -33,7 +34,7 @@
       <button type="button" class="item" id="changeFolder"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#folder-open"/></svg><span class="grow">Смени папката</span></button>
     </section>
     <section class="tagsec">
-      <div class="sechead"><h2>Тагове</h2><span class="n" id="tagTotal"></span><button class="btn quiet s only" id="openTags" type="button" title="Подреди таговете: преименуване, сливане, изтриване" aria-label="Подреди таговете"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#pencil"/></svg></button></div>
+      <div class="sechead"><h2>Тагове</h2><span class="n" id="tagTotal"></span></div>
       <div class="fieldbox"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#search"/></svg><input class="field" id="tagFilter" type="search" placeholder="Намери таг" aria-label="Намери таг в списъка"></div>
       <ul id="tags"></ul>
     </section>
@@ -50,8 +51,10 @@
     <div class="note err offline" id="offline" role="alert" hidden><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#unplug"/></svg><div>Няма връзка с галерията. Проверете дали програмата още работи. Страницата ще се свърже сама.</div></div>
     <div class="note offline" id="kindNotice" hidden><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#info"/></svg><div class="grow">Документите вече получават предложения само по текста, правилата и папката. Отпаднаха <span id="kindDropped"></span> по външен вид, които чакаха преглед. Вашите и потвърдените тагове са същите.</div><button class="btn s" id="kindSettings" type="button">Настройки</button><button class="btn s" id="kindOk" type="button">Разбрах</button></div>
     <div class="note err offline" id="backupError" role="alert" hidden></div>
+    <div class="panes">
+    <div class="pane" id="photoPane">
     <div class="topbar">
-      <button class="btn quiet only" id="sideOpen" type="button" title="Меню" aria-label="Меню"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#menu"/></svg></button>
+      <button class="btn quiet only sideopen" id="sideOpen" type="button" title="Меню" aria-label="Меню"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#menu"/></svg></button>
       <div class="fieldbox search" role="search">
         <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#search"/></svg>
         <input class="field" id="q" type="search" placeholder="Търси таг, папка или дума" aria-label="Търсене" aria-keyshortcuts="/" autocomplete="off" list="tagList">
@@ -104,6 +107,51 @@
         <button class="btn" id="bulkOcr" type="button" title="Прочети текста на избраните снимки, за да се търси по него" hidden><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#scan-text"/></svg><span>Разпознай текста</span></button>
       </div>
       <div class="tags" id="bulkTags"></div>
+    </div>
+    </div>
+
+    <div class="pane" id="tagPane" role="region" aria-labelledby="tmTitle" hidden>
+      <div class="pane" id="tmList">
+        <div class="topbar">
+          <button class="btn quiet only sideopen" id="tmSide" type="button" title="Меню" aria-label="Меню"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#menu"/></svg></button>
+          <div class="fieldbox search" role="search"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#search"/></svg><input class="field" id="tmFind" type="search" placeholder="Намери таг по име" aria-label="Намери таг по име" aria-keyshortcuts="/" autocomplete="off"></div>
+          <div class="row filters" id="tmFilters" role="group" aria-label="Кои тагове да се виждат"></div>
+        </div>
+        <div class="viewhead">
+          <div class="titles"><h1 id="tmTitle">Управление на таговете</h1><span class="muted" id="tmCount" role="status"></span></div>
+          <span class="gap"></span>
+          <button class="btn quiet" id="tmAll" type="button" title="Избери всички тагове в списъка"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#square-check"/></svg><span>Избери всички</span></button>
+          <select class="field" id="tmSort" aria-label="Подредба на таговете"><option value="count">По брой снимки</option><option value="name">По име</option></select>
+          <button class="btn quiet only" id="tmClose" type="button" title="Към снимките (Esc)" aria-label="Към снимките"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#x"/></svg></button>
+        </div>
+        <div class="scroller"><div class="tagcards" id="tmCards" role="list" aria-label="Тагове"></div><div class="empty" id="tmEmpty" hidden></div><div id="tmCardsEnd"></div></div>
+        <div class="bulk" id="tmBar" role="region" aria-label="Избрани тагове" hidden>
+          <div class="line">
+            <button class="btn quiet only" id="tmNone" type="button" title="Откажи избора (Esc)" aria-label="Откажи избора"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#x"/></svg></button>
+            <div class="grow" role="status"><strong id="tmPicked"></strong> <span class="muted" id="tmTouched"></span></div>
+            <button class="btn s" id="tmHidden" type="button" hidden></button>
+            <button class="btn" id="tmDelete" type="button"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#trash-2"/></svg>Изтрий</button>
+            <button class="btn primary" id="tmMerge" type="button">Слей в един</button>
+          </div>
+        </div>
+      </div>
+      <div class="pane" id="tmOne" role="region" aria-labelledby="tmName" hidden>
+        <div class="viewhead">
+          <button class="btn quiet" id="tmBack" type="button" title="Към всички тагове (Esc)" aria-label="Към всички тагове"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#arrow-left"/></svg><span>Тагове</span></button>
+          <div class="titles"><h1 id="tmName"></h1><span class="muted" id="tmPhotos" role="status"></span></div>
+          <span class="gap"></span>
+          <button class="btn quiet" id="tmMarkAll" type="button"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#square-check"/></svg><span>Отбележи всички</span></button>
+        </div>
+        <div class="scroller"><div class="tagphotos" id="tmGrid" role="list" aria-label="Снимки с този таг"></div><div class="empty" id="tmGone" hidden></div><div id="tmGridEnd"></div></div>
+        <div class="bulk" id="tmAnswer" role="region" aria-label="Отговор за снимките">
+          <div class="line">
+            <div class="grow" id="tmHint" role="status"></div>
+            <button class="btn" id="tmRemove" type="button"></button>
+            <button class="btn primary" id="tmConfirm" type="button"></button>
+          </div>
+        </div>
+      </div>
+    </div>
     </div>
   </div>
 </div>
@@ -280,6 +328,19 @@
         <dt><kbd class="kbd">Ctrl</kbd> <kbd class="kbd">S</kbd></dt><dd>запазва текста</dd>
         <dt><kbd class="kbd">Esc</kbd></dt><dd>връща мащаба, после затваря</dd>
       </dl>
+    </section>
+    <section><h3>В "Управление на таговете"</h3>
+      <dl>
+        <dt><kbd class="kbd">Enter</kbd></dt><dd>отваря тага с всичките му снимки</dd>
+        <dt><kbd class="kbd">Интервал</kbd></dt><dd>избира тага, с Shift избира поредица</dd>
+        <dt><kbd class="kbd">F2</kbd></dt><dd>преименува; име, което вече го има, слива двата тага</dd>
+        <dt><kbd class="kbd">Delete</kbd></dt><dd>изтрива избраните тагове, след въпрос</dd>
+        <dt><kbd class="kbd">/</kbd></dt><dd>търси таг по име</dd>
+        <dt><kbd class="kbd">Esc</kbd></dt><dd>отказва избора, после връща назад</dd>
+      </dl>
+    </section>
+    <section><h3>Снимките на един таг</h3>
+      <p class="small muted">Клик или Интервал отбелязва снимките, на които тагът не е верен. "Махни" го маха само от тях, а "Потвърди останалите" потвърждава предложенията на другите. Лупата показва снимката голяма. Всичко се отменя с Ctrl Z, докато програмата работи.</p>
     </section>
   </div>
   <footer><span class="muted small" id="version"></span></footer>
