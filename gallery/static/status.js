@@ -11,8 +11,9 @@ export function setInfo(status, ocr) { autoInfo = status; ocrInfo = ocr; }
 let timer, before = "", updated = 0, online = true;
 export function pollSoon(ms) { clearTimeout(timer); timer = setTimeout(poll, ms); }
 
+const mb = (bytes) => Math.round(Math.min(bytes, 1.5e9) / 1e6);
 const LABEL = {
-  loading: () => "Зареждане на модела...",
+  loading: (s) => (s.total ? `Модел: ${mb(s.done)} от около ${mb(s.total)} MB` : "Зареждане на модела..."),
   embedding: (s) => (s.total ? `Разпознаване: ${s.done} от ${s.total}` : "Разпознаване..."),
   ocr: (s) => (s.total ? `Четене на текст: ${s.done} от ${s.total}` : "Четене на текст..."),
   tagging: () => "Поставяне на тагове...",
@@ -33,9 +34,9 @@ export async function poll() {
     const busy = ["loading", "embedding", "ocr", "tagging"].includes(st.state), bad = st.state === "error";
     $("autoText").textContent = (LABEL[st.state] || (() => "Таговете са обновени"))(st);
     $("autoStatus").title = st.message || "Настройки на автоматичното тагване";
-    const known = ["embedding", "ocr"].includes(st.state) && st.total > 0;
+    const known = st.state !== "tagging" && st.total > 0;
     $("autoBar").hidden = !busy; $("autoBar").classList.toggle("wait", !known);
-    $("autoBar").firstElementChild.style.width = known ? `${(100 * st.done) / st.total}%` : "";
+    $("autoBar").firstElementChild.style.width = known ? `${Math.min(100, (100 * st.done) / st.total)}%` : "";
     for (const b of [$("autoStatus"), $("sideOpen")]) { b.classList.toggle("busy", busy); b.classList.toggle("err", bad); }
     const changed = before && ["ready", "disabled"].includes(st.state) && st.updated !== updated;
     if (changed) {

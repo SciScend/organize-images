@@ -254,7 +254,7 @@ def _tag_only(args) -> int:
     import time
 
     from . import db, kinds, ocr
-    from .ai import DEFAULT_MODEL, get_model
+    from .ai import DEFAULT_MODEL, NoModel, get_model
     from .autotag import embed_pending, retag
 
     args.data.mkdir(parents=True, exist_ok=True)
@@ -271,7 +271,11 @@ def _tag_only(args) -> int:
         print(f"Готово: {stats['seen']} снимки, нови {stats['added']}, променени {stats['updated']}, "
               f"преместени {stats['moved']}, изчезнали {stats['missing']}.", flush=True)
     print("Зареждане на модела (първия път се изтегля около 1,5 GB)…", flush=True)
-    model = get_model(args.model or DEFAULT_MODEL, args.data / "models")
+    try:
+        model = get_model(args.model or DEFAULT_MODEL, args.data / "models")
+    except NoModel as e:
+        conn.close()
+        return print(e, file=sys.stderr) or 1
     t0 = time.time()
 
     def progress(done, total):

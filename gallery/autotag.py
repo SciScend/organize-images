@@ -332,7 +332,7 @@ class AutoTagger:
         self.status.update(kw, updated=time.time())
 
     def _loop(self):
-        from .ai import get_model
+        from .ai import DOWNLOAD_SIZE, NoModel, get_model
 
         while not self._stop.is_set():
             self._wake.wait()
@@ -352,8 +352,10 @@ class AutoTagger:
                 model = None
                 if db.get_settings(conn)["auto_enabled"] == "1":
                     if self.status["state"] in ("idle", "off", "disabled", "error"):
-                        self._set(state="loading", message="Зареждане на модела…")
-                    model = get_model(self.model_name, self.cache_dir)
+                        self._set(state="loading", done=0, total=0, message="Зареждане на модела…")
+                    model = get_model(self.model_name, self.cache_dir, lambda size: self._set(
+                        state="loading", done=size, total=DOWNLOAD_SIZE,
+                        message="Изтегляне на модела за разпознаване. Става само веднъж, после не трябва интернет."))
                     if full:
                         self._set(state="embedding", done=0, total=len(pending(conn, model.name, folder)),
                                   message="Разпознаване на снимките…")
@@ -377,6 +379,8 @@ class AutoTagger:
                 else:
                     self._set(state="ready", message=f"Готово: {stats['auto']} автоматични тага"
                               + (f", {stats['text']} по текста" if stats["text"] else ""))
+            except NoModel as e:
+                self._set(state="error", message=str(e))
             except Exception as e:  # keep the server alive; show the error in the UI
                 self._set(state="error", message=f"Грешка при автоматичното тагване: {e}")
             finally:
