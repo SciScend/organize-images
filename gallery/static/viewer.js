@@ -1,6 +1,6 @@
 // The opened photo: showing, zooming and turning it, its tags, and the text read from it.
 import { $, api, ask, btn, el, fail, icon, keepFocus, note, number, splitTags, store, toast } from "/static/ui.js";
-import { changeKind, changeTags, focusPhoto, imageUrl, loadMore, photoTag, requestOcr, rotate, sizeOf, state, suggestionRows, thumbUrl } from "/static/gallery.js";
+import { changeKind, changeTags, focusPhoto, imageUrl, loadMore, photoTag, requestOcr, rotate, showSimilar, sizeOf, state, suggestionRows, thumbUrl } from "/static/gallery.js";
 import { ocrInfo, pollSoon } from "/static/status.js";
 
 const open = () => state.items[state.viewIndex];
@@ -335,6 +335,7 @@ $("vRotL").onclick = () => rotate([open().id], -90);
 $("vRotR").onclick = () => rotate([open().id], 90);
 $("vDoc").onclick = () => setDocMode(!docMode);
 $("vClose").onclick = closeViewer;
+$("vLike").onclick = async () => { const it = open(); await closeViewer(); if (!open()) showSimilar(it); };
 $("vKind").addEventListener("click", (e) => { const b = e.target.closest("[data-kind]"); if (b) changeKind([open().id], b.dataset.kind); });
 $("vKindAuto").onclick = () => { $("viewer").focus(); changeKind([open().id], "auto"); };
 $("vPrev").onclick = () => step(-1);

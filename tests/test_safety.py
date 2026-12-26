@@ -16,10 +16,11 @@ from pathlib import Path
 from unittest import mock
 from urllib.parse import quote
 
+import numpy as np
 from PIL import Image
 
 from gallery import __main__ as program
-from gallery import autotag, backup, db, ocr, verify
+from gallery import ai, autotag, backup, db, ocr, verify
 from gallery.server import serve
 from gallery.session import Session
 
@@ -509,6 +510,14 @@ class UndoTest(Server):
         for wrong in ({"tags": ["договор"]}, {"tags": [], "yes": ids}, {"tags": ["а", "б"], "yes": ids}, {"tags": ["договор"], "yes": 3}):
             self.assertEqual(self.ask("/api/tags/decide", wrong)[0], 400, wrong)
         self.assertEqual(self.state(), before)
+
+    def test_similar_over_the_server(self):
+        self.assertEqual(self.ok(f"/api/images?like={self.ids[0]}")["total"], 0)  # not seen by the model yet
+        self.assertEqual(self.ask("/api/images?like=x")[0], 400)
+        with self.c:
+            self.c.executemany("INSERT INTO embeddings(image_id, model, mtime, vec) VALUES (?, 'm', 0, ?)",
+                               [(i, ai.to_blob(np.array(v, np.float32))) for i, v in zip(self.ids, ([1, 0], [0, 1], [.8, .6]))])
+        self.assertEqual([i["id"] for i in self.ok(f"/api/images?like={self.ids[0]}")["items"]], [self.ids[2], self.ids[1]])
 
     def test_undo_of_many(self):
         with self.c:

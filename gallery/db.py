@@ -531,8 +531,10 @@ def search(
     folder: str = "",
     kind: str = "",
     suggest: str = "",
+    among: list[int] | None = None,
 ) -> dict:
-    """suggest: only the photos for which this tag is suggested and not answered yet."""
+    """suggest: only the photos for which this tag is suggested and not answered yet.
+    among: only these photos, in this order."""
     include, exclude = parse_query(q)
     all_tags = conn.execute("SELECT id, name FROM tags").fetchall()
 
@@ -585,13 +587,18 @@ def search(
         "name": "i.name COLLATE NOCASE, i.path",
         "path": "i.path",
     }.get(sort, "i.path")
+    order_params = []
+    if among is not None:
+        where.append("i.id IN (SELECT value FROM json_each(?))")
+        params.append(json.dumps(among))
+        order, order_params = "(SELECT key FROM json_each(?) WHERE value = i.id)", [json.dumps(among)]
 
     sql_where = " AND ".join(where)
     total = conn.execute(f"SELECT COUNT(*) FROM images i WHERE {sql_where}", params).fetchone()[0]
     rows = conn.execute(
         f"SELECT i.id, i.path, i.name, i.width, i.height, i.taken, i.rotation, i.mtime, i.kind, i.kind_by FROM images i "
         f"WHERE {sql_where} ORDER BY {order} LIMIT ? OFFSET ?",
-        [*params, int(limit), int(offset)],
+        [*params, *order_params, int(limit), int(offset)],
     ).fetchall()
     tag_map = tags_for(conn, [r["id"] for r in rows])
     items = [

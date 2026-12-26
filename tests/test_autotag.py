@@ -82,6 +82,26 @@ class AutoTagTest(unittest.TestCase):
         self.assertEqual(autotag.pending(self.conn, "fake"), [])
         self.assertEqual(autotag.embed_pending(self.conn, self.model), 0)
 
+    def test_similar_photos(self):
+        make(self.pics / "Друга" / "копие.jpg", "red")
+        db.scan_root(self.conn, self.root)
+        autotag.embed_pending(self.conn, self.model)
+        r1 = self.id_of("r1.jpg")
+        found = autotag.similar(self.conn, r1)
+        self.assertEqual(len(found), 7)  # without the photo itself
+        self.assertEqual(set(found[:2]), {self.id_of("r2.jpg"), self.id_of("копие.jpg")})
+        items = db.search(self.conn, among=found)["items"]
+        self.assertEqual([i["id"] for i in items], found)  # the nearest first
+        self.assertEqual([i["id"] for i in db.search(self.conn, "друга", among=found)["items"]], [self.id_of("копие.jpg")])
+        self.assertEqual(autotag.similar(self.conn, r1, folder=str(self.pics / "Вила")), [self.id_of("r2.jpg")])
+        with self.conn:
+            self.conn.execute("UPDATE images SET kind = 'document', kind_by = 'manual' WHERE id = ?", (self.id_of("r2.jpg"),))
+        self.assertEqual(autotag.similar(self.conn, r1, kind="document"), [self.id_of("r2.jpg")])
+        with self.conn:
+            self.conn.execute("DELETE FROM embeddings WHERE image_id = ?", (r1,))
+        self.assertEqual(autotag.similar(self.conn, r1), [])
+        self.assertEqual(db.search(self.conn, among=[])["total"], 0)
+
     def test_folder_tag_names(self):
         roots = [self.root]
         self.assertEqual(autotag.folder_tag_names(str(self.pics / "Вила" / "r1.jpg"), roots), ["вила"])

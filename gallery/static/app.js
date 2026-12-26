@@ -30,6 +30,7 @@ document.addEventListener("keydown", (e) => {
   else if (e.target.type === "search" && e.target.value) return;  // the browser clears the field
   else if (state.suggest) $("decideStop").click();
   else if (state.selected.size) clearSelection();
+  else if (state.like) $("likeStop").click();
 });
 
 async function start() {

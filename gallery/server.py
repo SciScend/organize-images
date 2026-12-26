@@ -18,7 +18,7 @@ from urllib.parse import parse_qs, urlparse
 
 from PIL import Image, ImageOps
 
-from . import __version__, backup, db, kinds, ocr, verify
+from . import __version__, autotag, backup, db, kinds, ocr, verify
 from .session import Session
 
 STATIC = Path(__file__).parent / "static"
@@ -368,6 +368,7 @@ def make_handler(db_path: Path, thumbs: Path, session: Session):
                             folder=session.folder,
                             kind=kind,
                             suggest=qs.get("suggest", ""),
+                            among=autotag.similar(conn, self._number(qs["like"], "номер на снимка"), session.folder, kind) if qs.get("like") else None,
                         )
                     )
                 if url.path == "/api/tags":

@@ -9,6 +9,7 @@ export const state = {
   items: [], byId: new Map(), total: 0, loading: false, done: false, failed: false, reqId: 0, listId: 0,
   view: "", kind: store.get("kind") || "", selected: new Map(), lastClicked: null, viewIndex: -1, tags: [], folder: null, counts: {}, marks: [],
   suggest: "",  // the tag of the review by tag
+  like: null,   // the photo whose similar ones are shown
   touched: new Set(),  // photos changed since the list was loaded; they may not be in it any more
 };
 const cards = new Map();     // photo id -> its element, only for the photos near the visible part
@@ -23,6 +24,7 @@ function query() {
   const p = new URLSearchParams({ q: $("q").value, sort: $("sort").value });
   if (state.view) p.set(state.view, "1");
   if (state.suggest) p.set("suggest", state.suggest);
+  if (state.like) p.set("like", state.like.id);
   if (state.kind) p.set("kind", state.kind);
   return p;
 }
@@ -87,6 +89,8 @@ export function renderCount() {
   $("viewTitle").textContent = title();
   $("count").textContent = photos(state.total);
   $("selAll").disabled = !state.total;
+  $("likeStop").hidden = !state.like;
+  $("sort").disabled = !!state.like;  // the nearest is first
   $("startReview").hidden = state.view !== "review" || !state.total || !!state.suggest;
   if (state.total) { $("empty").hidden = true; return; }
   const q = $("q").value.trim();
@@ -94,7 +98,9 @@ export function renderCount() {
   const all = state.view ? btn({ label: "Покажи всички снимки", icon: "images", onclick: () => setView("") })
     : btn({ label: "Покажи и снимките, и документите", icon: "images", onclick: () => setKind("") });
   const inside = [state.view && VIEWS[state.view], state.kind && KIND[state.kind]].filter(Boolean).map((x) => `"${x}"`).join(" и ");
-  if (q) showEmpty({ icon: "search", title: `Няма снимки за ${q}`,
+  if (state.like && !q && !state.kind) showEmpty({ icon: "images", title: "Няма подобни снимки", text: "Сравняват се само снимките, които програмата вече е разгледала.",
+    actions: [btn({ label: "Покажи всички снимки", icon: "images", onclick: () => setView("") })] });
+  else if (q) showEmpty({ icon: "search", title: `Няма снимки за ${q}`,
     text: inside ? `Търси се само в ${inside}.` : "Опитайте с по-кратка дума или с друг таг.", actions: inside ? [clear, all] : [clear] });
   else if (state.view === "untagged") showEmpty({ icon: "tag", title: "Всички снимки имат тагове", actions: [all] });
   else if (state.view === "review") showEmpty({ icon: "list-checks", title: "Няма предложения за преглед", text: "Новите предложения ще се появят тук.", actions: [all] });
@@ -104,13 +110,19 @@ export function renderCount() {
   else showEmpty({ icon: "images", title: "В папката няма снимки", text: "Сложете снимки в нея и пресканирайте, или отворете друга папка.",
     actions: [btn({ label: "Пресканирай", icon: "refresh-cw", onclick: () => $("rescan").click() }), btn({ label: "Смени папката", icon: "folder-open", onclick: changeFolder })] });
 }
-const title = () => (!state.view && state.kind ? KIND[state.kind] : VIEWS[state.view]);
+const title = () => (state.like ? `Подобни на ${state.like.name}` : !state.view && state.kind ? KIND[state.kind] : VIEWS[state.view]);
 export function setKind(kind) {
   state.kind = kind; store.set("kind", kind);
   loadTags().catch(() => {});
   return reload();
 }
-export function setView(view) {
+export function showSimilar(it) {
+  state.like = it; $("q").value = "";
+  if (state.kind) { state.kind = ""; store.set("kind", ""); loadTags().catch(() => {}); }
+  return setView("", it);
+}
+export function setView(view, like = null) {
+  state.like = like;
   if (state.suggest) { state.suggest = ""; state.selected.clear(); syncSelection(); }
   state.view = view;
   renderViews(); closeSide();
@@ -499,7 +511,7 @@ export async function loadTags() {
 }
 function searchTag(name, add) {
   const now = terms(), n = needle(name), on = now.includes(n);
-  if (!add) closeSide();
+  if (!add) { closeSide(); state.like = null; }
   if (state.view === "untagged") { state.view = ""; renderViews(); }  // a tag cannot be found among photos without tags
   search((on ? now.filter((t) => t !== n) : add ? [...now, n] : [n]).join(" "));
 }
@@ -588,6 +600,7 @@ $("bulkRot").onclick = () => rotate(selectedIds(), 90);
 $("bulkOcr").onclick = () => requestOcr(selectedIds());
 $("selAll").onclick = () => (state.done ? selectAll() : busy($("selAll"), "Избиране...", selectAll));
 $("selNone").onclick = clearSelection;
+$("likeStop").onclick = () => setView("");
 $("byTag").onchange = (e) => reviewTag(e.target.value);
 $("decideStop").onclick = () => { $("byTag").focus(); reviewTag(""); };
 $("decideOk").onclick = decide;

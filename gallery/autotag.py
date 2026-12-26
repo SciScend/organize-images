@@ -101,6 +101,18 @@ def load_embeddings(conn, model_name: str) -> tuple[np.ndarray, np.ndarray]:
     return ids, np.stack([from_blob(r[1]) for r in rows])
 
 
+def similar(conn, image_id: int, folder: str = "", kind: str = "", most: int = 60) -> list[int]:
+    """The photos that look most like this one, the nearest first. Empty when the model has not seen it."""
+    row = conn.execute("SELECT model FROM embeddings WHERE image_id = ? AND length(vec) > 0", (image_id,)).fetchone()
+    ids, X = load_embeddings(conn, row[0]) if row else ([], None)
+    if not len(ids) or image_id not in ids:
+        return []
+    here, params = db._shown(folder, kind)
+    near = X @ X[int(np.flatnonzero(ids == image_id)[0])]
+    near[~np.isin(ids, [r[0] for r in conn.execute(f"SELECT i.id FROM images i WHERE i.missing = 0 AND i.id != ? AND {here}", [image_id, *params])])] = -2
+    return [int(ids[k]) for k in np.argsort(-near, kind="stable")[:most] if near[k] > -2]
+
+
 # ---------------------------------------------------------------- tag sources
 
 def vocab_tags(conn, model, ids, X, settings) -> dict[tuple[int, str], float]:

@@ -65,7 +65,7 @@
       </div>
     </div>
     <div class="viewhead">
-      <div class="titles"><h1 id="viewTitle">Всички снимки</h1><span class="muted" id="count" role="status"></span></div>
+      <div class="titles"><h1 id="viewTitle">Всички снимки</h1><button class="btn quiet only s" id="likeStop" type="button" title="Към всички снимки (Esc)" aria-label="Към всички снимки" hidden><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#x"/></svg></button><span class="muted" id="count" role="status"></span></div>
       <span class="gap"></span>
       <select class="field" id="byTag" aria-label="Преглед по таг" title="Всички снимки с едно предложение наведнъж" hidden></select>
       <button class="btn primary" id="startReview" type="button" title="Снимка по снимка, само с клавишите" hidden><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#list-checks"/></svg><span>Преглед един по един</span></button>
@@ -153,6 +153,7 @@
     <section class="vfile">
       <h3>Файл</h3>
       <dl id="vInfo"></dl>
+      <button class="btn s" id="vLike" type="button" title="Снимките, които приличат най-много на тази"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#images"/></svg>Покажи подобни</button>
       <a class="btn s" id="vOpen" target="_blank" rel="noopener"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#external-link"/></svg>Отвори в нов раздел</a>
     </section>
   </div>

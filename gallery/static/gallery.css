@@ -143,6 +143,8 @@ main { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: var(--s2) var(-
 .vpanel dt { color: var(--muted); }
 .vpanel dd { overflow-wrap: anywhere; }
 .vfile .btn { align-self: flex-start; }
+.titles #likeStop { align-self: center; margin-left: calc(-1 * var(--s2)); flex: none; }
+.titles h1 { overflow-wrap: anywhere; }
 .vtext { white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--t-s); background: var(--canvas); border-radius: var(--r-m); padding: 10px 12px; max-height: 42dvh; overflow: auto; }
 .vtext mark { background: var(--mark); color: var(--mark-ink); border-radius: 2px; }
 .vtextsec summary { cursor: pointer; }
@@ -234,9 +236,9 @@ main { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: var(--s2) var(-
   #kinds { flex: 1 0 100%; }
   #kinds button { flex: 1 1 auto; padding: 0 6px; }
   .viewhead h1 { font-size: var(--t-l); }
-  .viewhead:has(#byTag:not([hidden])) { flex-wrap: wrap; }
-  .viewhead:has(#byTag:not([hidden])) .titles { flex: 1 0 100%; flex-direction: row; align-items: baseline; gap: var(--s2); }
-  .viewhead:has(#byTag:not([hidden])) .gap { display: none; }
+  .viewhead:has(#byTag:not([hidden]), #likeStop:not([hidden])) { flex-wrap: wrap; }
+  .viewhead:has(#byTag:not([hidden]), #likeStop:not([hidden])) .titles { flex: 1 0 100%; flex-direction: row; align-items: baseline; gap: var(--s2); }
+  .viewhead:has(#byTag:not([hidden]), #likeStop:not([hidden])) .gap { display: none; }
   .viewhead #byTag { flex: 1 1 0; }
   #decide .grow { flex: 1 0 calc(100% - 60px); }
   #decide .btn.primary { flex: 1 0 100%; }
