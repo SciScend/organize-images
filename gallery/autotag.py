@@ -364,7 +364,7 @@ class AutoTagger:
                 model = None
                 if db.get_settings(conn)["auto_enabled"] == "1":
                     if self.status["state"] in ("idle", "off", "disabled", "error"):
-                        self._set(state="loading", done=0, total=0, message="Зареждане на модела…")
+                        self._set(state="loading", done=0, total=0, message="Зареждане на модела...")
                     model = get_model(self.model_name, self.cache_dir, lambda size: self._set(
                         state="loading", done=size, total=DOWNLOAD_SIZE,
                         message="Изтегляне на модела за разпознаване. Става само веднъж, после не трябва интернет."))
