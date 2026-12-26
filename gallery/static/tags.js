@@ -111,8 +111,8 @@ function tagCard(t) {
   const foot = editing === t.name ? editForm(t) : el("div", { className: "foot" }, check,
     el("div", { className: "what", onclick: () => openTag(t.name) }, el("strong", {}, t.name),
       el("span", { className: "muted", title: t.gone ? "Липсващите са в премахната папка, изтрити са или дискът им не е свързан" : null },
-        photos(t.count), t.gone ? `, ${number(t.gone)} липсват` : ""),
-      t.auto ? el("span", { className: "badge" }, ` ${number(t.auto)} за преглед`) : null,
+        photos(t.count), t.gone ? `, ${number(t.gone)} липсват` : "", t.auto ? ", " : ""),
+      t.auto ? el("span", { className: "badge" }, `${number(t.auto)} за преглед`) : null,
       t.new ? el("span", { className: "badge new" }, icon("sparkles", "s"), "Нов от Opus") : null),
     btn({ icon: "pencil", kind: "quiet", small: true, title: `Преименувай (F2): ${t.name}`, "data-key": `edit:${t.name}`, onclick: () => edit(t.name) }),
     btn({ icon: "trash-2", kind: "quiet", small: true, title: `Изтрий от всички снимки (Delete): ${t.name}`, "data-key": `delete:${t.name}`, onclick: () => remove([t.name]) }));

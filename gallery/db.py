@@ -438,10 +438,10 @@ def all_tags(conn: sqlite3.Connection, thumbs: int = 4) -> list[dict]:
            for r in conn.execute(
         "SELECT t.id, t.name, COUNT(*), SUM(it.source != 'manual'), SUM(i.missing), "
         "(SELECT COUNT(*) FROM text_rules WHERE tag = t.name), (SELECT COUNT(*) FROM vocab WHERE tag = t.name AND enabled = 1), "
-        "SUM(it.source != 'file') = 0 AND MAX(COALESCE(o.tags_by, '') LIKE 'opus%') "
+        "SUM(it.source != 'file') = 0 AND MAX(it.image_id IN (SELECT image_id FROM ocr WHERE tags_by LIKE 'opus%')) "
         "AND t.name NOT IN (SELECT tag FROM vocab UNION SELECT tag FROM text_rules UNION SELECT tag FROM tag_alias) "
         "FROM tags t JOIN image_tags it ON it.tag_id = t.id JOIN images i ON i.id = it.image_id "
-        "LEFT JOIN ocr o ON o.image_id = it.image_id AND it.source = 'file' GROUP BY t.id ORDER BY t.name")}
+        "GROUP BY t.id ORDER BY t.name")}
     for r in conn.execute(
         "SELECT tag_id, id, mtime, rotation FROM (SELECT it.tag_id, i.id, i.mtime, i.rotation, "
         f"ROW_NUMBER() OVER (PARTITION BY it.tag_id ORDER BY it.source = 'manual', {_NEWEST}) AS n "
