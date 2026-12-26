@@ -34,11 +34,14 @@ OTHERS = ["a greeting card", "a Christmas card with an illustration", "a postcar
           "a screenshot of a settings screen", "a screenshot of an app with buttons", "a screenshot of a phone app",
           "a screenshot of an error message", "a photo of a computer screen with an error message"]
 
-SURE = 3.0
-LEAD = 2.0         # of other over a photo; when it is smaller, the image stays a photo
+# Measured on a real library of 1581 images, with 44 examples given by the user. "Clear" are
+# the images that lead by 3 and more: 168 documents and 58 others with their text read
+LEAD = 2.0         # over a photo: enough for a document with little or no text, and for other
+SURE = 3.0         # of other over a document, whatever the text; and of a photo over a document
 SOME_TEXT = 100    # characters that make a document of an image the model is not sure about
 MUCH_TEXT = 400    # and of one that looks like a photo, for example a screenshot
-SCREEN_TEXT = 300  # fewer make other of an image between a document and other
+SCREEN_TEXT = 300  # fewer make other of an image between a document and other: true for 91% of
+                   # the clear others and 15% of the clear documents
 
 
 def looks(model, X: np.ndarray) -> np.ndarray:
@@ -48,7 +51,7 @@ def looks(model, X: np.ndarray) -> np.ndarray:
 
 def _is_page(margin: float, text: int | None) -> bool:
     """A document rather than a photo. margin: how much better the documents match."""
-    if margin >= SURE:
+    if margin >= LEAD:
         return True
     if margin > -SURE:
         return margin > 0 if text is None else text >= SOME_TEXT

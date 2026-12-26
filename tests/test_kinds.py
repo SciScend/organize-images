@@ -71,7 +71,7 @@ class DecideTest(KindBase):
     def test_decide(self):
         # between a document and a photo; look: the scores as (document, photo, other)
         for margin, text, want in ((5, None, "document"), (5, 0, "document"), (-5, None, "photo"), (-5, 200, "photo"), (-5, 500, "document"),
-                                   (-9, 5000, "photo"), (1, None, "document"), (-1, None, "photo"), (1, 20, "photo"), (-1, 150, "document"),
+                                   (-9, 5000, "photo"), (1, None, "document"), (-1, None, "photo"), (1, 20, "photo"), (2.5, 0, "document"), (-1, 150, "document"),
                                    (None, None, "photo"), (None, 150, "document"), (None, 20, "photo")):
             look = None if margin is None else (10 + margin, 10, 0)
             self.assertEqual(kinds.decide(look, text), want, (margin, text))
