@@ -19,7 +19,7 @@ from PIL import Image, ImageOps
 
 from . import db, ocr
 
-MODEL = "opus"
+MODEL = "claude-opus-5-6"  # pinned: the label written in the checked texts comes from it
 TIMEOUT = 15 * 60
 SIDE = 2400  # longer side of each half; Claude scales images down beyond ~2000 px anyway
 
@@ -38,12 +38,18 @@ PROMPT = """Проверяваш и поправяш текст, прочете�
    - `[?]` или `[нечетливо]`, които вече можеш да прочетеш ясно: замени ги с текста.
    - Място, което и ти не можеш да прочетеш със сигурност: сложи `[?]` или `[нечетливо]`. Никога не допълвай с догадки.
    - Пропуснат ред или блок: добави го на мястото му.
-5. Във front matter (между редовете ---) допиши към `extracted_by:` текста `, checked by Opus-5`
-   или добави `extracted_by: checked by Opus-5`, ако го няма. Сложи `vision_confidence:` (high, medium
+5. Във front matter (между редовете ---) допиши към `extracted_by:` текста `, checked by {label}`
+   или добави `extracted_by: checked by {label}`, ако го няма. Сложи `vision_confidence:` (high, medium
    или low) и `unclear:` (броят на [?] и [нечетливо]) според твоята оценка, и `corrections: <брой поправки>`.
    Останалите редове на front matter не ги пипай.
 
 Не отваряй други файлове и не пускай команди. Накрая отговори с един ред: броят на поправките."""
+
+
+def label(model: str) -> str:
+    """The model's name in `extracted_by`: claude-opus-4-1 -> Opus-4.1, claude-opus-4 -> Opus-4."""
+    name, *version = model.removeprefix("claude-").split("-")
+    return f"{name.capitalize()}-{'.'.join(version)}"
 
 
 def available() -> tuple[bool, str]:
@@ -132,7 +138,7 @@ def _run(src: str, rotation: int, md: Path, work: Path, image_id: int, db_path: 
 
     try:
         part1, part2 = _halves(src, rotation, work)
-        prompt = PROMPT.format(md=md, part1=part1, part2=part2)
+        prompt = PROMPT.format(md=md, part1=part1, part2=part2, label=label(MODEL))
         before = md.stat().st_mtime
         old = previous_file(db_path, src)
         old.parent.mkdir(parents=True, exist_ok=True)
