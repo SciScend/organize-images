@@ -1,9 +1,12 @@
-"""Is an image a photo or a document?
+"""Is an image a photo, a document or something else?
 
-The model compares every image with descriptions of documents and of ordinary
-photos. The difference of the two best matches is the margin. Far from zero it is
-enough; close to zero the text read from the image decides. A kind chosen by the
-user is never changed.
+The kind follows the content, not where the image comes from. A document is almost
+only text, printed or by hand. Cards, posters, maps, drawings and screens with
+buttons or a short message are "other". A photo shows people, places and things.
+
+The model compares every image with descriptions of the three kinds, and the best
+match of each kind is its score. Where the scores are close, the number of
+characters read from the image decides. A kind chosen by the user is never changed.
 
 images.kind_by: '' not decided yet, 'auto' by this file, 'manual' by the user.
 """
@@ -16,49 +19,72 @@ import numpy as np
 
 from . import db
 
-KINDS = ("photo", "document")
+KINDS = ("photo", "document", "other")
 
 DOCUMENTS = ["a photo of a document", "a photo of a printed page with text", "a scanned document", "a photo of a paper letter",
              "a photo of a receipt or an invoice", "a photo of a handwritten note on paper",
-             "a photo of a form with stamps and signatures", "a screenshot with a lot of text"]
+             "a photo of a form with stamps and signatures", "a screenshot with a lot of text", "a printed timetable",
+             "a screenshot of an article", "a screenshot of a long email", "a photo of a computer screen with an article"]
 PHOTOS = ["a photo of people", "a photo of a landscape", "a photo of a room", "a photo of a building", "a photo of an object",
           "a photo of an animal", "a photo of food", "a photo of a car", "a photo of a street sign", "a photo of a product label",
-          "a photo of plants", "a photo of a device"]
+          "a photo of plants", "a photo of a device", "a photo of a box", "a photo of a book cover",
+          "a photo of clothes", "a photo of a baby", "a photo of a computer on a desk", "a photo of a machine with a display"]
+OTHERS = ["a greeting card", "a Christmas card with an illustration", "a postcard", "a poster or a flyer",
+          "a map", "a screenshot of a map", "a chart or a graph", "a diagram", "a technical drawing",
+          "a screenshot of a settings screen", "a screenshot of an app with buttons", "a screenshot of a phone app",
+          "a screenshot of an error message", "a photo of a computer screen with an error message"]
 
-# Measured on 21 generated documents (margin 4.4 and more) and 78 ordinary photos (0.6 and less),
-# and on a real library, where few images are between -3 and 3
-SURE = 3.0
+# Measured on a real library of 1581 images, with 44 examples given by the user. "Clear" are
+# the images that lead by 3 and more: 168 documents and 58 others with their text read
+LEAD = 2.0         # over a photo: enough for a document with little or no text, and for other
+SURE = 3.0         # of other over a document, whatever the text; and of a photo over a document
 SOME_TEXT = 100    # characters that make a document of an image the model is not sure about
 MUCH_TEXT = 400    # and of one that looks like a photo, for example a screenshot
+SCREEN_TEXT = 300  # fewer make other of an image between a document and other: true for 91% of
+                   # the clear others and 15% of the clear documents
 
 
-def margins(model, X: np.ndarray) -> np.ndarray:
-    docs, photos = model.embed_texts(DOCUMENTS), model.embed_texts(PHOTOS)
-    return model.scale * ((X @ docs.T).max(axis=1) - (X @ photos.T).max(axis=1))
+def looks(model, X: np.ndarray) -> np.ndarray:
+    """The scores of every image as (document, photo, other)."""
+    return model.scale * np.stack([(X @ model.embed_texts(t).T).max(axis=1) for t in (DOCUMENTS, PHOTOS, OTHERS)], axis=1)
 
 
-def decide(margin: float | None, text: int | None) -> str:
-    """margin: None when the model has not seen the image. text: characters read, None when not read."""
-    if margin is None:
-        return "document" if (text or 0) >= SOME_TEXT else "photo"
-    if margin >= SURE:
-        return "document"
+def _is_page(margin: float, text: int | None) -> bool:
+    """A document rather than a photo. margin: how much better the documents match."""
+    if margin >= LEAD:
+        return True
     if margin > -SURE:
-        return "document" if (margin > 0 if text is None else text >= SOME_TEXT) else "photo"
-    return "document" if margin > -2 * SURE and (text or 0) >= MUCH_TEXT else "photo"
+        return margin > 0 if text is None else text >= SOME_TEXT
+    return margin > -2 * SURE and (text or 0) >= MUCH_TEXT
+
+
+def decide(look, text: int | None) -> str:
+    """look: the scores (document, photo, other), None when the model has not seen the image.
+    text: characters read, None when not read. No text alone never rules out a document:
+    of a page written by hand often nothing is read."""
+    if look is None:
+        return "document" if (text or 0) >= SOME_TEXT else "photo"
+    document, photo, other = look
+    page = _is_page(document - photo, text)
+    if other > max(document, photo):
+        if not page:
+            return "other" if other - photo >= LEAD else "photo"
+        if other - document >= SURE or text is not None and text < SCREEN_TEXT:
+            return "other"
+    return "document" if page else "photo"
 
 
 def classify(conn: sqlite3.Connection, model=None) -> int:
     """Decide the kind of all images that the user did not decide. Returns how many changed.
 
     Without a model an image it has already judged keeps its kind."""
-    seen: dict[int, float] = {}
+    seen: dict[int, list[float]] = {}
     if model is not None:
         from .autotag import load_embeddings
 
         ids, X = load_embeddings(conn, model.name)
         if len(ids):
-            seen = dict(zip(ids.tolist(), margins(model, X).tolist()))
+            seen = dict(zip(ids.tolist(), looks(model, X).tolist()))
     changes = []
     for i, kind, by, text, judged in conn.execute(
         "SELECT i.id, i.kind, i.kind_by, length(o.text), EXISTS (SELECT 1 FROM embeddings e WHERE e.image_id = i.id AND length(e.vec) > 0) "
@@ -78,7 +104,7 @@ def classify(conn: sqlite3.Connection, model=None) -> int:
 def set_kind(conn: sqlite3.Connection, image_ids: list[int], kind: str) -> None:
     """'auto' gives the decision back to the program."""
     if kind != "auto" and kind not in KINDS:
-        raise ValueError("Видът е снимка или документ")
+        raise ValueError("Видът е снимка, документ или друго")
     with conn:
         if kind == "auto":
             conn.executemany("UPDATE images SET kind_by = '' WHERE id = ?", [(i,) for i in image_ids])
@@ -95,7 +121,7 @@ def of(conn: sqlite3.Connection, image_ids: list[int]) -> dict[int, dict]:
     return out
 
 
-def counts(conn: sqlite3.Connection, folder: str = "") -> dict[str, int]:
+def counts(conn: sqlite3.Connection, folder: db.Folder = "") -> dict[str, int]:
     here, params = db.in_folder(folder)
     n = dict(conn.execute(f"SELECT i.kind, COUNT(*) FROM images i WHERE i.missing = 0 AND {here} GROUP BY i.kind", params).fetchall())
-    return {"all": sum(n.values()), "photo": n.get("photo", 0), "document": n.get("document", 0)}
+    return {"all": sum(n.values()), **{k: n.get(k, 0) for k in KINDS}}

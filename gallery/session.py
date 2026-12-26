@@ -1,4 +1,4 @@
-"""One run of the program: the open folder, how far opening one is, the open windows."""
+"""One run of the program: the open folders, how far opening them is, the open windows."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ import traceback
 from pathlib import Path
 
 from . import backup, db, kinds, verify
+from .duplicates import Finder
 from .undo import Undo
 
 
@@ -22,9 +23,11 @@ class Session:
         self.tagger = tagger
         self.rescan = rescan        # False: --no-scan, a known folder opens as it is
         self.log = log
-        self.folder = ""            # the open folder, "" until one is chosen
+        self.folders: list[str] = []  # the open ones, none until some are chosen
+        self.absent: list[dict] = []  # chosen together with them, but could not be opened: path, message
         self.opening: dict = {"state": "idle"}
         self.undo = Undo()
+        self.finder = Finder(self.db_path, log)  # of files that are there twice; no reason to keep the program running
         self.skipped: dict[str, int] = {}  # files the last scan did not take, by reason
         self.backup_error = ""      # why the copy at the start was not made, for the user
         self.scan_lock = threading.Lock()
@@ -38,27 +41,34 @@ class Session:
         self._seen_window = False
         self._quiet_since = time.monotonic()
 
-    # ------------------------------------------------ choosing a folder
+    # ------------------------------------------------ choosing folders
+
+    @property
+    def scope(self) -> db.Folder:
+        """The photos that the API works with: the open folders. Before any is open the page shows
+        only the start screen, and a program that asks gets everything."""
+        return self.folders or ""
 
     def choices(self, conn) -> dict:
-        """What the start screen shows. `default` is the last folder, or the biggest
-        one that exists when there is no last folder or it is gone."""
+        """What the start screen shows. `default` is what it has ticked: the folders chosen
+        last, or the biggest one that exists when there are none or all of them are gone."""
         folders = db.roots(conn)
-        last = db.last_folder(conn)
+        last = db.last_folders(conn)
         there = [f for f in folders if f["exists"]]
-        default = next((f["path"] for f in there if f["path"] == last), None)
-        if default is None and there:
-            default = max(there, key=lambda f: f["count"])["path"]
-        return {"open": self.folder, "last": last, "default": default or "", "folders": folders}
+        default = [f["path"] for f in folders if f["path"] in last]
+        if not any(f["path"] in last for f in there):
+            default = [max(there, key=lambda f: f["count"])["path"]] if there else []
+        return {"open": self.folders, "absent": self.absent, "last": last, "default": default, "folders": folders}
 
-    def open(self, path: str) -> None:
-        """Start opening a folder. Returns at once; `opening` tells how far it is."""
+    def open(self, paths: str | list[str]) -> None:
+        """Start opening a folder, or several together. Returns at once; `opening` tells how far it is."""
         with self._lock:
             self._cancel()
-            name = Path(path).name or path
-            self.opening = {"state": "scanning", "path": path, "name": name, "done": 0, "total": None}
+            paths = [paths] if isinstance(paths, str) else list(dict.fromkeys(paths))
+            name = (Path(paths[0]).name or paths[0]) if len(paths) == 1 else f"{len(paths)} папки"
+            self.opening = {"state": "scanning", "paths": paths, "name": name, "done": 0, "total": None}
             self._give_up = threading.Event()
-            self._thread = threading.Thread(target=self._open, args=(path, self._give_up), name="open", daemon=True)
+            self._thread = threading.Thread(target=self._open, args=(paths, self._give_up), name="open", daemon=True)
             self._thread.start()
 
     def cancel(self) -> None:
@@ -78,43 +88,102 @@ class Session:
             raise ValueError("Изчакайте да свърши проверката с Opus")
         self.cancel()
         with self.scan_lock, (self.tagger.paused() if self.tagger is not None else contextlib.nullcontext()):
-            backup.restore(self.db_path, name)
-            self.undo.clear()
-            conn = db.connect(self.db_path)
+            self.finder.stop()
+            conn = None
             try:
-                if self.folder not in {r["path"] for r in db.roots(conn)}:
-                    self.folder = ""  # it was added after the copy
-                elif Path(self.folder).is_dir():
-                    db.scan_root(conn, self.folder)  # photos that came after the copy
+                backup.restore(self.db_path, name)
+                self.undo.clear()
+                conn = db.connect(self.db_path)
+                known = {r["path"] for r in db.roots(conn)}
+                self._show([f for f in self.folders if f in known],  # the others were added after the copy
+                           [a for a in self.absent if a["path"] in known])
+                self._rescan(conn)  # photos that came after the copy
             finally:
-                conn.close()
+                if conn is not None:
+                    conn.close()
+                self.finder.start(self.folders)
 
-    def _open(self, path: str, give_up: threading.Event) -> None:
+    def scan_again(self, conn) -> dict:
+        """Look for changes in the open folders. One that is not there now does not stop the
+        others. `away` in the result are the reasons, in words for the user."""
+        with self.scan_lock:
+            if not self.folders:
+                return {**db.scan_all(conn), "away": []}
+            stats = self._rescan(conn)
+        self.finder.start(self.folders)
+        if len(stats["away"]) == len(self.folders):
+            raise ValueError("\n".join(stats["away"]))
+        self.skipped = stats["skipped"]
+        return stats
+
+    def _rescan(self, conn) -> dict:
+        nobody = threading.Event()  # a scan again is not given up
+        there, lost = [], {}
+        for f in self.folders:
+            try:
+                db.check_folder(f)
+                if len(self.folders) > 1:
+                    self._count(f, nobody)  # one without photos may be the place of an unplugged disk, as in _open
+                there.append(f)
+            except ValueError as e:
+                lost[f] = str(e)
+        return {**db.scan_folders(conn, there, away=[*(a["path"] for a in self.absent), *lost]), "away": list(lost.values())}
+
+    def forget(self, conn, path: str) -> None:
+        """Take a folder off the list. The other open ones stay open; without any the
+        start screen comes."""
+        db.remove_root(conn, path)
+        if path in self.folders:
+            self._show([f for f in self.folders if f != path], self.absent)
+        else:
+            self.absent = [a for a in self.absent if a["path"] != path]
+
+    def _show(self, folders: list[str], absent: list[dict]) -> None:
+        self.folders, self.absent = sorted(folders), absent if folders else []
+        self.finder.start(self.folders)
+        if self.tagger is not None:
+            self.tagger.open_folders(self.folders)
+
+    def _open(self, paths: list[str], give_up: threading.Event) -> None:
         conn = None
-        added = ""
+        added: list[str] = []
+        absent: list[dict] = []
         try:
             conn = db.connect(self.db_path)
-            db.check_folder(path)
             known = {r["path"]: r["count"] for r in db.roots(conn)}
-            path = db.add_root(conn, path)
-            added = path if path not in known else ""
-            if self.rescan or not known.get(path):
-                while not self.scan_lock.acquire(timeout=.2):
-                    if give_up.is_set():
-                        raise db.ScanStopped
+            there, new, total = [], [], {}
+            for path in paths:
                 try:
-                    self._scan(conn, path, give_up)
-                finally:
-                    self.scan_lock.release()
+                    db.check_folder(path)
+                    path = db.add_root(conn, path)
+                    if path in there:  # the same one under two names
+                        continue
+                    if path not in known:
+                        added.append(path)
+                    if self.rescan or not known.get(path):
+                        total[path] = self._count(path, give_up)
+                        new.append(path)
+                    there.append(path)
+                except ValueError as e:
+                    absent.append({"path": path, "message": str(e)})
+            if new:
+                self._scan(conn, new, total, [a["path"] for a in absent], give_up)
             if give_up.is_set():  # it came while the last photo was read
                 raise db.ScanStopped
+            for path in new:
+                if not db.view_counts(conn, path)["all"]:
+                    there.remove(path)
+                    absent.append({"path": path, "message": f"Снимките в тази папка не могат да се прочетат: {path}"})
+            if not there:
+                raise ValueError("\n".join(a["message"] for a in absent))
+            # a new folder that did not open is not remembered; a known one is, it may be on a disk that comes back
+            for path in [p for p in added if p not in there]:
+                self._forget(conn, [path])
             if self.tagger is None or not self.tagger.ok:
                 kinds.classify(conn)  # nobody else will; the text that was read is enough for some
-            db.set_last_folder(conn, path)
-            self.folder = path
-            if self.tagger is not None:
-                self.tagger.open_folder(path)
-            self.opening = {**self.opening, "state": "ready", "path": path}
+            db.set_last_folders(conn, sorted({*there, *(a["path"] for a in absent if a["path"] in known)}))
+            self._show(there, absent)
+            self.opening = {**self.opening, "state": "ready"}
         except db.ScanStopped:
             self._forget(conn, added)
         except Exception as e:
@@ -127,23 +196,31 @@ class Session:
             if conn is not None:
                 conn.close()
 
-    def _scan(self, conn, path: str, give_up: threading.Event) -> None:
+    @staticmethod
+    def _count(path: str, give_up: threading.Event) -> int:
+        """Checked before a scan: an empty folder may be a disk that is not connected, and
+        its photos must not be marked as deleted."""
         total = db.count_files(path, give_up)
-        # checked first: an empty folder may be a disk that is not connected, and
-        # its photos must not be marked as deleted
         if not total:
             raise ValueError(f"В тази папка няма снимки: {path}")
-        self.opening = {**self.opening, "total": total}
-        stats = db.scan_root(conn, path, lambda n: self.opening.update(done=n), every=50, stop=give_up)
-        self.skipped = stats["skipped"]
-        if not db.view_counts(conn, path)["all"]:
-            raise ValueError(f"Снимките в тази папка не могат да се прочетат: {path}")
+        return total
 
-    def _forget(self, conn, added: str) -> None:
-        """A new folder that did not open does not stay in the list."""
-        if added:
+    def _scan(self, conn, paths: list[str], total: dict[str, int], away: list[str], give_up: threading.Event) -> None:
+        while not self.scan_lock.acquire(timeout=.2):
+            if give_up.is_set():
+                raise db.ScanStopped
+        try:
+            self.opening = {**self.opening, "total": sum(total[p] for p in db.outermost(paths))}
+            stats = db.scan_folders(conn, paths, lambda n: self.opening.update(done=n), every=50, stop=give_up, away=away)
+            self.skipped = stats["skipped"]
+        finally:
+            self.scan_lock.release()
+
+    def _forget(self, conn, added: list[str]) -> None:
+        """New folders that did not open do not stay in the list."""
+        for path in added:
             try:
-                db.remove_root(conn, added)
+                db.remove_root(conn, path)
             except Exception:
                 self.log(traceback.format_exc())
 

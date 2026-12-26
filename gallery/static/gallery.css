@@ -18,7 +18,8 @@
 .sechead h2, .sechead h3 { flex: 1; font-size: var(--t-s); }
 .sidebar .sechead { padding: 0 6px 0 10px; margin-top: var(--s4); }
 .sidebar .sechead .n { padding-right: 4px; }
-#folder { display: flex; align-items: center; gap: 6px; padding: 3px 6px 3px 10px; min-height: 32px; border-radius: var(--r-m); }
+#folder { max-height: 156px; overflow-y: auto; }
+#folder li { display: flex; align-items: center; gap: 6px; padding: 3px 6px 3px 10px; min-height: 32px; }
 #folder .grow { line-height: 1.25; }
 #folder .name, #folder .where { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #folder .where { font-size: var(--t-xs); color: var(--muted); }
@@ -50,7 +51,8 @@
 .topbar { display: flex; align-items: center; gap: var(--s2); padding: var(--s3) var(--s5) 0; flex: none; }
 .search { flex: 1; max-width: 680px; }
 #kinds { margin-left: auto; }
-#kindNotice .btn { flex: none; }
+:is(#kindNotice, #absent) .btn { flex: none; }
+#absent .grow { overflow-wrap: anywhere; }
 .search .field { height: 40px; padding-right: 76px; }
 .search .btn { position: absolute; right: 6px; }
 .search #qClear { right: 36px; }
@@ -81,6 +83,8 @@ main, .scroller { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: var(
 .card.sel .check { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
 .card.sel .ph { background: var(--accent-soft); box-shadow: 0 0 0 2px var(--accent); }
 .card.sel .fit { transform: scale(.88); }
+/* the same file is there more than once */
+.card .copies { position: absolute; right: 5px; bottom: 5px; display: flex; align-items: center; gap: 4px; padding: 2px 7px; border-radius: var(--r-s); background: var(--panel); color: var(--ink); font-size: var(--t-xs); line-height: 1.4; white-space: nowrap; box-shadow: var(--shadow-1); pointer-events: none; }
 .card .meta { padding-top: 7px; }
 .card .fname { font-size: var(--t-xs); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .card .tags { margin-top: 5px; gap: 4px; }
@@ -189,6 +193,9 @@ main, .scroller { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: var(
 .vpanel dt { color: var(--muted); }
 .vpanel dd { overflow-wrap: anywhere; }
 .vfile .btn { align-self: flex-start; }
+.vcopies ul { display: flex; flex-direction: column; gap: var(--s1); }
+.vcopies li button { display: flex; align-items: center; gap: var(--s2); width: 100%; min-height: var(--h); padding: 6px 10px; border: 0; border-radius: var(--r-m); background: var(--control); text-align: left; font-size: var(--t-s); line-height: 1.3; overflow-wrap: anywhere; cursor: pointer; }
+.vcopies li button:hover { background: var(--control-hover); }
 .titles #likeStop { align-self: center; margin-left: calc(-1 * var(--s2)); flex: none; }
 .titles h1 { overflow-wrap: anywhere; }
 .vtext { white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--t-s); background: var(--canvas); border-radius: var(--r-m); padding: 10px 12px; max-height: 42dvh; overflow: auto; }
@@ -207,7 +214,7 @@ main, .scroller { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: var(
 .viewer.doc .suggestions li { padding: 0 2px 0 8px; }
 .viewer.doc .suggestions .why { display: none; }
 .viewer.doc .vtextsec { flex: 1 0 auto; order: 1; }
-.viewer.doc .vkind { order: 2; }
+.viewer.doc :is(.vkind, .vcopies) { order: 2; }
 .viewer.doc .vfile { order: 2; }
 .vedit { flex: 1 1 auto; min-height: max(300px, calc(100dvh - 400px)); font: .9rem/1.6 var(--mono) !important; }
 
@@ -266,8 +273,8 @@ main, .scroller { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: var(
   #sideOpen.busy { box-shadow: inset 0 -3px 0 var(--accent); }
   #sideOpen.err { box-shadow: inset 0 -3px 0 var(--danger); }
   .topbar { padding: var(--s2) var(--s3) 0; flex-wrap: wrap; }
-  #kindNotice { flex-wrap: wrap; }
-  #kindNotice .grow { flex: 1 0 calc(100% - 40px); }
+  #kindNotice, #absent { flex-wrap: wrap; }
+  :is(#kindNotice, #absent) .grow { flex: 1 0 calc(100% - 40px); }
   .viewhead { padding: var(--s2) var(--s3); }
   main, .scroller { padding: var(--s2) var(--s3) var(--s5); }
   .bulk { padding: var(--s2) var(--s3); }
@@ -330,6 +337,11 @@ main, .scroller { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: var(
   .lines .b { flex-basis: 100%; order: 5; }
   .lines .c { flex: 0 0 auto; }
   .help .cols { grid-template-columns: 1fr; }
+}
+@media (max-width: 460px) {
+  /* four names with their numbers do not fit on one line */
+  #kinds button { padding: 4px 0; line-height: 1.2; }
+  #kinds .n { display: block; }
 }
 @media (hover: none), (pointer: coarse) {
   .card .check, #tags .more:not(:focus-visible) { opacity: 1; }

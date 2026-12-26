@@ -13,6 +13,7 @@ import threading
 import time
 import unittest
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from unittest import mock
@@ -89,13 +90,14 @@ class Folders(unittest.TestCase):
         return c
 
 
-class SessionTest(Folders):
+class ServerCase(Folders):
     def setUp(self):
         super().setUp()
         self.session = Session(self.db)
         self.httpd = serve(self.db, self.data / "thumbs", "127.0.0.1", 0, self.session)
         self.url = f"http://127.0.0.1:{self.httpd.server_address[1]}"
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+        self.addCleanup(self.session.finder.stop)
         self.addCleanup(self.httpd.server_close)
         self.addCleanup(self.httpd.shutdown)
 
@@ -110,9 +112,11 @@ class SessionTest(Folders):
         with urllib.request.urlopen(self.url + path) as r:
             return r.read().decode()
 
+
+class SessionTest(ServerCase):
     def test_first_run_has_no_folder_and_shows_the_start_screen(self):
         got = ask(self.url + "/api/start")
-        self.assertEqual((got["open"], got["last"], got["default"], got["folders"]), ("", "", "", []))
+        self.assertEqual((got["open"], got["last"], got["default"], got["folders"]), ([], [], [], []))
         self.assertIn("/static/start.js", self.page())
 
     def test_last_folder_is_the_default(self):
@@ -121,15 +125,15 @@ class SessionTest(Folders):
         self.assertIn("/static/app.js", self.page())
         self.assertIn("/static/start.js", self.page("/start"))
         c = self.conn()
-        self.assertEqual(db.last_folder(c), str(self.b))
+        self.assertEqual(db.last_folders(c), [str(self.b)])
         # a new run of the program
-        self.assertEqual(Session(self.db).choices(c)["default"], str(self.b))
+        self.assertEqual(Session(self.db).choices(c)["default"], [str(self.b)])
 
     def test_old_database_offers_one_of_its_folders(self):
         c = self.know(self.b, self.a)
-        self.assertEqual(db.last_folder(c), "")
+        self.assertEqual(db.last_folders(c), [])
         got = self.session.choices(c)
-        self.assertEqual(got["default"], str(self.a))  # the one with most photos
+        self.assertEqual(got["default"], [str(self.a)])  # the one with most photos
         self.assertEqual({f["path"]: f["count"] for f in got["folders"]}, {str(self.a): 2, str(self.b): 1})
 
     def test_missing_last_folder_is_marked_and_does_not_open(self):
@@ -137,7 +141,7 @@ class SessionTest(Folders):
         self.open(self.b)
         os.rename(self.b, self.base / "другаде")
         got = Session(self.db).choices(c)
-        self.assertEqual((got["last"], got["default"]), (str(self.b), str(self.a)))
+        self.assertEqual((got["last"], got["default"]), ([str(self.b)], [str(self.a)]))
         self.assertEqual({f["path"]: f["exists"] for f in got["folders"]}, {str(self.a): True, str(self.b): False})
         state = self.open(self.b)
         self.assertEqual((state["state"], state["message"]), ("error", f"Папката не съществува: {self.b}"))
@@ -170,7 +174,7 @@ class SessionTest(Folders):
         self.assertEqual(self.names(), {"a1.jpg", "a2.jpg"})
         self.assertEqual({t["name"] for t in ask(self.url + "/api/tags")}, {"бойлер", "двор"})
         self.assertEqual(kept(), before)
-        self.assertEqual(ask(self.url + "/api/auto")["folder"], str(self.a))
+        self.assertEqual(ask(self.url + "/api/auto")["folders"], [str(self.a)])
 
     def test_errors_keep_the_old_folder_and_forget_the_new_one(self):
         self.open(self.a)
@@ -262,7 +266,7 @@ class SessionTest(Folders):
             for method, paths in (("POST", posts), ("GET", gets)):
                 for path in paths:
                     self.assertEqual(status(method, path, headers), 403, (path, headers))
-        self.assertEqual((self.session.folder, stopped), (str(self.a), []))
+        self.assertEqual((self.session.folders, stopped), ([str(self.a)], []))
         own = {"Origin": self.url, "Sec-Fetch-Site": "same-origin"}
         self.assertEqual(status("GET", "/api/start", own), 200)
         self.assertEqual(status("POST", "/api/open", own), 200)
@@ -273,19 +277,194 @@ class SessionTest(Folders):
         self.open(self.a)
         ask(self.url + "/api/roots/remove", {"path": str(self.a)})
         got = ask(self.url + "/api/start")
-        self.assertEqual((got["open"], got["last"], got["folders"]), ("", "", []))
+        self.assertEqual((got["open"], got["last"], got["folders"]), ([], [], []))
         self.assertIn("/static/start.js", self.page())
 
     def test_open_wants_a_full_path(self):
-        for bad in ({}, {"path": "Вила"}, {"path": 5}):
+        for bad in ({}, {"path": "Вила"}, {"path": 5}, {"paths": []}, {"paths": str(self.a)}, {"paths": [str(self.a), "Вила"]}, {"paths": [None]}):
             with self.assertRaises(urllib.error.HTTPError) as e:
                 ask(self.url + "/api/open", bad)
             self.assertEqual(e.exception.code, 400)
             e.exception.close()
 
 
+class SeveralFoldersTest(ServerCase):
+    """Folders that are open together, and one that is not among them."""
+
+    def setUp(self):
+        super().setUp()
+        self.c = self.base / "Планина"
+        make_img(self.c / "c1.jpg", "black", (90, 30))
+
+    def open(self, *folders):
+        ask(self.url + "/api/open", {"paths": [str(f) for f in folders]})
+        return wait_for(lambda: (s := ask(self.url + "/api/open"))["state"] != "scanning" and s)
+
+    def get(self, path):
+        return ask(self.url + path)
+
+    def tag(self, name, *tags):
+        c = self.conn()
+        db.add_tags(c, [c.execute("SELECT id FROM images WHERE name = ?", (name,)).fetchone()[0]], list(tags))
+
+    def test_photos_counts_tags_and_search_are_from_both(self):
+        self.know(self.a, self.b, self.c)
+        self.tag("a1.jpg", "лято")
+        self.tag("b1.jpg", "лято", "плаж")
+        self.tag("c1.jpg", "лято", "сняг")
+        self.assertEqual(self.open(self.b, self.a)["state"], "ready")
+        self.assertEqual(self.names(), {"a1.jpg", "a2.jpg", "b1.jpg"})
+        self.assertEqual({t["name"]: t["count"] for t in self.get("/api/tags")}, {"лято": 2, "плаж": 1})
+        counts = self.get("/api/counts")
+        self.assertEqual((counts["all"], counts["untagged"], self.get("/api/kinds")["all"]), (3, 1, 3))
+        for q, found in (("лято", {"a1.jpg", "b1.jpg"}), ("сняг", set()), ("папка:планина", set()), ("море", {"b1.jpg"})):
+            self.assertEqual({i["name"] for i in self.get("/api/images?q=" + urllib.parse.quote(q))["items"]}, found, q)
+        self.assertEqual(self.get("/api/auto")["folders"], sorted([str(self.a), str(self.b)]))
+
+    def test_similar_photos_are_from_both(self):
+        import numpy as np
+
+        from gallery import ai
+
+        c = self.know(self.a, self.b, self.c)
+        ids = {r["name"]: r["id"] for r in c.execute("SELECT id, name FROM images")}
+        with c:
+            c.executemany("INSERT INTO embeddings(image_id, model, mtime, vec) VALUES (?, 'm', 0, ?)",
+                          [(i, ai.to_blob(np.array([1, k], np.float32))) for k, i in enumerate(ids.values())])
+        self.open(self.a, self.b)
+        self.assertEqual({i["name"] for i in self.get(f"/api/images?like={ids['a1.jpg']}")["items"]}, {"a2.jpg", "b1.jpg"})
+
+    def test_a_scan_again_looks_in_both(self):
+        self.open(self.a, self.b)
+        make_img(self.a / "нова1.jpg", "white")
+        make_img(self.b / "нова2.jpg", "gray", (31, 30))
+        self.know(self.c)
+        make_img(self.c / "нова3.jpg", "gray", (32, 30))
+        stats = ask(self.url + "/api/scan", {})["stats"]
+        self.assertEqual((stats["added"], stats["seen"], stats["away"]), (2, 5, []))
+        self.assertEqual(self.names(), {"a1.jpg", "a2.jpg", "b1.jpg", "нова1.jpg", "нова2.jpg"})
+
+    def test_a_folder_in_another_one_is_counted_once(self):
+        inner, hidden = self.a / "Двор", self.a / ".скрита"
+        make_img(hidden / "h.jpg", "pink")
+        for folders in ((inner, self.a), (self.a, inner, self.b), (hidden, self.a)):
+            seen, real = [], db.scan_root
+            with mock.patch.object(db, "scan_root", lambda conn, root, *a, **k: seen.append(root) or real(conn, root, *a, **k)):
+                state = self.open(*folders)
+            self.assertEqual(state["state"], "ready")
+            self.assertEqual(seen, [str(f) for f in sorted(folders) if f != inner])
+            names = [i["name"] for i in self.get("/api/images")["items"]]
+            want = ["a1.jpg", "a2.jpg", *(["b1.jpg"] if self.b in folders else []), *(["h.jpg"] if hidden in folders else [])]
+            self.assertEqual((sorted(names), self.get("/api/counts")["all"], state["total"], state["done"] <= state["total"]),
+                             (want, len(want), len(want), True))
+            # a hidden folder is not a part of the one around it, so the scan of that one does not hide its photos
+            self.assertEqual(ask(self.url + "/api/scan", {})["stats"]["missing"], 0)
+            self.assertEqual(self.get("/api/counts")["all"], len(want))
+
+    def test_a_missing_folder_does_not_stop_the_others(self):
+        self.open(self.a, self.b)
+        self.tag("b1.jpg", "плаж")
+        c, away = self.conn(), self.base / "изключен диск"
+        os.rename(self.b, away)
+        for folder, words in ((self.b, "не съществува"), (self.b, "няма снимки")):  # an empty mount point is the same
+            self.assertEqual(self.open(self.a, folder)["state"], "ready", words)
+            got = self.get("/api/start")
+            self.assertEqual((got["open"], got["last"], got["default"]), ([str(self.a)], [str(self.a), str(self.b)], [str(self.a), str(self.b)]))
+            self.assertEqual([a["path"] for a in got["absent"]], [str(self.b)])
+            self.assertIn(words, got["absent"][0]["message"])
+            self.assertEqual(self.names(), {"a1.jpg", "a2.jpg"})
+            self.assertEqual(ask(self.url + "/api/scan", {})["stats"]["missing"], 0)
+            self.assertEqual([(i["name"], i["tags"]) for i in db.search(c, folder=str(self.b))["items"]], [("b1.jpg", ["плаж"])])
+            self.b.mkdir(exist_ok=True)
+        self.b.rmdir()
+        os.rename(away, self.b)
+        self.open(*self.get("/api/start")["last"])
+        self.assertEqual((self.names(), self.get("/api/start")["absent"]), ({"a1.jpg", "a2.jpg", "b1.jpg"}, []))
+
+    def test_a_missing_folder_inside_an_open_one_keeps_its_photos(self):
+        inner = self.a / "Двор"
+        self.open(self.a, inner)
+        os.rename(inner, self.base / "другаде")
+        self.assertEqual(self.open(self.a, inner)["state"], "ready")
+        ask(self.url + "/api/scan", {})
+        self.assertEqual(db.view_counts(self.conn(), str(inner))["all"], 1)
+
+    def test_one_that_goes_missing_later_does_not_stop_the_scan(self):
+        self.open(self.a, self.b)
+        os.rename(self.b, self.base / "другаде")
+        make_img(self.a / "нова.jpg", "white")
+        stats = ask(self.url + "/api/scan", {})["stats"]
+        self.assertEqual((stats["added"], stats["missing"], stats["away"]), (1, 0, [f"Папката не съществува: {self.b}"]))
+        self.b.mkdir()  # the place where the disk was
+        self.assertEqual(ask(self.url + "/api/scan", {})["stats"]["missing"], 0)
+        self.assertEqual(db.view_counts(self.conn(), str(self.b))["all"], 1)
+        self.b.rmdir()
+        os.rename(self.a, self.base / "и тя")
+        with self.assertRaises(urllib.error.HTTPError) as e:
+            ask(self.url + "/api/scan", {})
+        self.assertIn("не съществува", json.loads(e.exception.read())["error"])
+        e.exception.close()
+
+    def test_none_can_be_opened(self):
+        self.open(self.a)
+        empty = self.base / "празна"
+        empty.mkdir()
+        state = self.open(empty, self.base / "няма")
+        self.assertEqual((state["state"], state["message"]),
+                         ("error", f"В тази папка няма снимки: {empty}\nПапката не съществува: {self.base / 'няма'}"))
+        got = self.get("/api/start")
+        self.assertEqual((got["open"], got["last"], [f["path"] for f in got["folders"]]), ([str(self.a)], [str(self.a)], [str(self.a)]))
+        # a new one that does not open next to a good one is told about, but not remembered
+        self.assertEqual(self.open(self.b, empty)["state"], "ready")
+        got = self.get("/api/start")
+        self.assertEqual((got["open"], got["last"], [a["path"] for a in got["absent"]]), ([str(self.b)], [str(self.b)], [str(empty)]))
+        self.assertNotIn(str(empty), [f["path"] for f in got["folders"]])
+
+    def test_the_choice_is_remembered(self):
+        self.know(self.c)
+        self.open(self.b, self.a)
+        got = Session(self.db).choices(self.conn())  # a new run of the program
+        self.assertEqual((got["open"], got["last"], got["default"]), ([], *[sorted([str(self.a), str(self.b)])] * 2))
+
+    def test_removing_one_of_the_open_folders(self):
+        self.open(self.a, self.b, self.a / "Двор")
+        ask(self.url + "/api/roots/remove", {"path": str(self.a)})
+        got = self.get("/api/start")
+        self.assertEqual(got["open"], got["last"])
+        self.assertEqual((got["open"], self.names()), (sorted([str(self.a / "Двор"), str(self.b)]), {"a2.jpg", "b1.jpg"}))
+        self.assertIn("/static/app.js", self.page())
+        ask(self.url + "/api/roots/remove", {"path": str(self.a / "Двор")})
+        ask(self.url + "/api/roots/remove", {"path": str(self.b)})
+        self.assertEqual(self.get("/api/start")["open"], [])
+        self.assertIn("/static/start.js", self.page())
+
+    def test_cancel_forgets_all_new_folders(self):
+        self.know(self.a)
+        real, gate, seen = db._read_meta, threading.Event(), threading.Event()
+
+        def slow(path):
+            if path.endswith("c1.jpg"):
+                seen.set()
+                gate.wait(10)
+            return real(path)
+
+        with mock.patch.object(db, "_read_meta", slow):
+            ask(self.url + "/api/open", {"paths": [str(self.a), str(self.b), str(self.c)]})
+            self.assertTrue(seen.wait(10))
+            self.assertEqual(self.get("/api/open")["name"], "3 папки")
+            threading.Timer(.2, gate.set).start()
+            ask(self.url + "/api/open/cancel", {})
+        got = self.get("/api/start")
+        self.assertEqual((got["open"], [f["path"] for f in got["folders"]]), ([], [str(self.a)]))
+
+
 class FolderDataTest(Folders):
     """What opening one folder may do to the others."""
+
+    def test_nothing_chosen_is_not_everything(self):
+        c = self.know(self.a, self.b)
+        self.assertEqual((db.view_counts(c, [])["all"], db.view_counts(c, "")["all"]), (0, 3))
+        self.assertEqual((db.search(c, folder=[])["total"], db.tag_counts(c, [])), (0, []))
 
     def test_names_that_look_alike(self):
         upper, lower, longer = self.base / "Pics", self.base / "pics", self.base / "Pics_2"
@@ -333,6 +512,38 @@ class TaggerTest(Folders):
         self.assertEqual(ocr.count_pending(c, settings, str(self.a)), 2)
         self.assertEqual(len(ocr.pending(c, settings, folder=str(self.b))), 1)
 
+    def test_new_photos_in_every_open_folder_and_no_other(self):
+        """The whole way: folders are opened, and a small model and reader note what they were given."""
+        import numpy as np
+        from gallery import autotag, ocr
+
+        other = self.base / "Планина"
+        make_img(other / "c1.jpg", "black")
+        c = self.know(self.a, self.b, other)
+        db.set_settings(c, {"ocr_enabled": "1", "ocr_scope": "all"})
+        looked, read = [], []
+
+        class Model:
+            name, scale = "m", 1.0
+            load_image = staticmethod(lambda path: looked.append(Path(path).name) or Image.new("RGB", (4, 4)))
+            embed_images = staticmethod(lambda images: np.tile(np.array([1, 0], np.float32), (len(images), 1)))
+            embed_texts = staticmethod(lambda texts: np.tile(np.array([0, 1], np.float32), (len(texts), 1)))
+            probs = staticmethod(lambda X, T: np.zeros((len(X), len(T))))
+
+        with (mock.patch("gallery.ai.get_model", return_value=Model()), mock.patch("gallery.ai.available", return_value=(True, "")),
+              mock.patch.object(ocr, "available", return_value=(True, "")),
+              mock.patch.object(ocr, "read_text", lambda path, rotation: read.append(Path(path).name) or "текст")):
+            tagger = autotag.AutoTagger(self.db, self.base).start()
+            self.addCleanup(tagger.stop)
+            session = Session(self.db, tagger)
+            tagger.request()  # nothing is open yet
+            wait_for(lambda: not tagger.busy)
+            self.assertEqual((looked, read), ([], []))
+            session.open([str(self.a), str(self.b)])
+            wait_for(lambda: session.opening["state"] == "ready" and not tagger.busy)
+        self.assertEqual((sorted(looked), sorted(read)), (["a1.jpg", "a2.jpg", "b1.jpg"],) * 2)
+        self.assertEqual(ocr.count_pending(c, db.get_settings(c), str(other)), 1)
+
     def test_another_folder_interrupts_and_work_counts_as_busy(self):
         from gallery import autotag
 
@@ -341,7 +552,7 @@ class TaggerTest(Folders):
 
         def slow(conn, model, progress, stop, folder):
             seen.append(folder)
-            if folder == str(self.a):
+            if folder == [str(self.a)]:
                 started.set()
                 self.assertTrue(stop.wait(10))
             return 0
@@ -353,12 +564,12 @@ class TaggerTest(Folders):
             self.assertFalse(tagger.busy)
             tagger.start()
             self.addCleanup(tagger.stop)
-            tagger.open_folder(str(self.a))
+            tagger.open_folders([str(self.a)])
             self.assertTrue(started.wait(10))
             self.assertTrue(tagger.busy)
-            tagger.open_folder(str(self.b))
+            tagger.open_folders([str(self.b)])
             wait_for(lambda: not tagger.busy)
-        self.assertEqual(seen, [str(self.a), str(self.b)])
+        self.assertEqual(seen, [[str(self.a)], [str(self.b)]])
 
 
 class ProgramTest(Folders):
@@ -408,13 +619,13 @@ class ProgramTest(Folders):
             wait_for(lambda: self.windows)
             self.assertEqual(self.windows, [url])
             self.assertEqual(ask(url + "api/open"), {"state": "idle"})
-            self.assertEqual(ask(url + "api/start")["open"], "")
+            self.assertEqual(ask(url + "api/start")["open"], [])
 
     def test_a_folder_argument_skips_the_start_screen(self):
         url, _ = self.start(self.a, self.b)
         wait_for(lambda: self.windows)
         self.assertEqual(self.windows, [url + "start#opening"])
-        wait_for(lambda: ask(url + "api/start")["open"] == str(self.a))
+        wait_for(lambda: ask(url + "api/start")["open"] == [str(self.a)])
         self.assertEqual([f["path"] for f in ask(url + "api/start")["folders"]], [str(self.a), str(self.b)])
 
     def test_a_bad_folder_argument_is_shown_in_the_window(self):
@@ -429,7 +640,7 @@ class ProgramTest(Folders):
         self.assertEqual(self.windows, [url, url])
         self.assertEqual(self.main(self.b), 0)
         self.assertEqual(self.windows[2:], [url + "start#opening"])
-        wait_for(lambda: ask(url + "api/start")["open"] == str(self.b))
+        wait_for(lambda: ask(url + "api/start")["open"] == [str(self.b)])
         # also when the first copy has not written its address yet
         (self.data / "gallery.url").unlink()
         self.assertEqual(self.main(), 0)

@@ -118,19 +118,19 @@ def _scope_sql(settings: dict) -> tuple[str, list]:
         return "0", []
     if settings["ocr_scope"] == "all":
         return "1", []
-    # documents, photos with one of the document tags, and the few tagged by hand: they are
-    # the examples that learning from text needs
+    # documents and the other images that are no photos, photos with one of the document tags, and
+    # the few tagged by hand: they are the examples that learning from text needs
     tags = db.split_tags(settings["ocr_tags"])
     by_tag = f"t.name IN ({','.join('?' * len(tags))})" if tags else "0"
     manual = "it.source = 'manual'" if settings["text_learn_enabled"] == "1" else "0"
     return (
-        f"(i.kind = 'document' OR i.id IN (SELECT it.image_id FROM image_tags it JOIN tags t ON t.id = it.tag_id "
+        f"(i.kind != 'photo' OR i.id IN (SELECT it.image_id FROM image_tags it JOIN tags t ON t.id = it.tag_id "
         f"WHERE {by_tag} OR {manual}))",
         tags,
     )
 
 
-def pending(conn: sqlite3.Connection, settings: dict | None = None, limit: int = -1, folder: str = "") -> list[sqlite3.Row]:
+def pending(conn: sqlite3.Connection, settings: dict | None = None, limit: int = -1, folder: db.Folder = "") -> list[sqlite3.Row]:
     """Photos to read: in scope or requested by hand, and not read since they last changed.
     Photos whose text comes from a text file are never read again."""
     scope, params = _scope_sql(settings or db.get_settings(conn))
@@ -144,7 +144,7 @@ def pending(conn: sqlite3.Connection, settings: dict | None = None, limit: int =
     ).fetchall()
 
 
-def count_pending(conn: sqlite3.Connection, settings: dict, folder: str = "") -> int:
+def count_pending(conn: sqlite3.Connection, settings: dict, folder: db.Folder = "") -> int:
     scope, params = _scope_sql(settings)
     here, where = db.in_folder(folder)
     return conn.execute(
@@ -161,7 +161,7 @@ def request(conn: sqlite3.Connection, image_ids: list[int]) -> None:
         conn.executemany("INSERT OR IGNORE INTO ocr_requests(image_id) VALUES (?)", [(int(i),) for i in image_ids])
 
 
-def status(conn: sqlite3.Connection, settings: dict | None = None, folder: str = "") -> dict:
+def status(conn: sqlite3.Connection, settings: dict | None = None, folder: db.Folder = "") -> dict:
     ok, why = available()
     settings = settings or db.get_settings(conn)
     n = count_pending(conn, settings, folder)
@@ -310,7 +310,7 @@ def sync_files(conn: sqlite3.Connection) -> int:
     return changed + len(gone)
 
 
-def run_pending(conn, progress=None, stop: threading.Event | None = None, folder: str = "") -> int:
+def run_pending(conn, progress=None, stop: threading.Event | None = None, folder: db.Folder = "") -> int:
     """Read all pending photos. Settings are re-checked as results come in, so
     switching OCR off stops the run. Returns how many were read."""
     done = 0

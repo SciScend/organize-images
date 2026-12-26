@@ -159,6 +159,7 @@ def _run(args) -> int:
         url_file.unlink(missing_ok=True)
         httpd.server_close()
         session.cancel()
+        session.finder.stop()
         if tagger:
             tagger.stop()
     return 0

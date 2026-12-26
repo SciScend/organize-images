@@ -11,7 +11,8 @@
    its .md file (see ocr.py). Such a document gets no tags from 1 and 2.
 
 To the model all pages with text look alike, so documents get tags only from
-folder names and text, and photos do not learn from text (setting by_kind_enabled).
+folder names and text, and photos do not learn from text. The other images, such as
+cards, maps and screens, get tags from all sources (setting by_kind_enabled).
 
 Automatic tags are stored with source 'auto', 'folder', 'text' or 'file'. They are
 recomputed from scratch on every run, never override your own tags, and never come back on
@@ -46,7 +47,7 @@ _LEADING_DATE = re.compile(r"^[\d._\-\s]+(?=\D)")
 
 # ---------------------------------------------------------------- embeddings
 
-def pending(conn: sqlite3.Connection, model_name: str, folder: str = "") -> list[sqlite3.Row]:
+def pending(conn: sqlite3.Connection, model_name: str, folder: db.Folder = "") -> list[sqlite3.Row]:
     here, params = db.in_folder(folder)
     return conn.execute(
         "SELECT i.id, i.path, i.mtime, i.rotation FROM images i "
@@ -57,7 +58,7 @@ def pending(conn: sqlite3.Connection, model_name: str, folder: str = "") -> list
     ).fetchall()
 
 
-def embed_pending(conn, model, progress=None, stop: threading.Event | None = None, folder: str = "") -> int:
+def embed_pending(conn, model, progress=None, stop: threading.Event | None = None, folder: db.Folder = "") -> int:
     """Compute embeddings for new or changed photos. Returns how many were done."""
     from .ai import to_blob
 
@@ -103,7 +104,7 @@ def load_embeddings(conn, model_name: str) -> tuple[np.ndarray, np.ndarray]:
     return ids, np.stack([from_blob(r[1]) for r in rows])
 
 
-def similar(conn, image_id: int, folder: str = "", kind: str = "", most: int = 60) -> list[int]:
+def similar(conn, image_id: int, folder: db.Folder = "", kind: str = "", most: int = 60) -> list[int]:
     """The photos that look most like this one, the nearest first. Empty when the model has not seen it."""
     row = conn.execute("SELECT model FROM embeddings WHERE image_id = ? AND length(vec) > 0", (image_id,)).fetchone()
     ids, X = load_embeddings(conn, row[0]) if row else ([], None)
@@ -284,7 +285,7 @@ def retag(conn, model=None) -> dict:
 class AutoTagger:
     """Runs embedding + retagging in a background thread, one job at a time.
 
-    New photos are recognised and read only in the open folder. The tags are then
+    New photos are recognised and read only in the open folders. The tags are then
     recomputed for all folders, from what is already known about them."""
 
     def __init__(self, db_path, cache_dir, model_name: str | None = None):
@@ -299,9 +300,9 @@ class AutoTagger:
         self._wake = threading.Event()
         self._full = False
         self._due = 0.0
-        self.folder = ""  # the open folder, "" is all of them
+        self.folders: list[str] = []  # the open ones
         self._stop = threading.Event()
-        self._interrupt = threading.Event()  # stop, or another folder was opened
+        self._interrupt = threading.Event()  # stop, or other folders were opened
         self._working = False
         self._turn = threading.Lock()  # held while working, and by whoever needs the worker to stand still
         self._thread = threading.Thread(target=self._loop, name="autotag", daemon=True)
@@ -321,10 +322,10 @@ class AutoTagger:
         """True while there is work that closing the program would cut off."""
         return self._thread.is_alive() and (self._working or self._wake.is_set())
 
-    def open_folder(self, folder: str):
-        """Work on this folder from now on. The rest of the old one waits until it is opened again."""
-        if folder != self.folder:
-            self.folder = folder
+    def open_folders(self, folders: list[str]):
+        """Work on these folders from now on. The rest of the old ones waits until they are opened again."""
+        if folders != self.folders:
+            self.folders = folders
             self._interrupt.set()
         self.request(full=True)
 
@@ -365,7 +366,7 @@ class AutoTagger:
             self._working = True
             self._wake.clear()
             full, self._full = self._full, False
-            folder = self.folder
+            folder = self.folders
             conn = db.connect(self.db_path)
             try:
                 model = None

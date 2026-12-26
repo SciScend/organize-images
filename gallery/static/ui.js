@@ -139,6 +139,13 @@ export function keepFocus(box, paint, fallback) {
 export const number = (n) => n.toLocaleString("bg-BG");
 export const plural = (n, one, many) => (n === 1 ? `1 ${one}` : `${number(n)} ${many}`);
 export const photos = (n) => plural(n, "снимка", "снимки");
+export const nameOf = (path) => path.slice(path.lastIndexOf("/") + 1) || path;
+export const placeOf = (path) => path.slice(0, path.lastIndexOf("/")) || "/";
+// two phones may both have a folder "Camera": then the folder around it is a part of the name
+export function folderNames(paths) {
+  const names = paths.map(nameOf);
+  return names.map((n, i) => (names.indexOf(n) === names.lastIndexOf(n) ? n : `${nameOf(placeOf(paths[i]))}/${n}`));
+}
 export const splitTags = (s) => s.split(/[,;]/).map((x) => x.trim()).filter(Boolean);
 export const store = {  // private windows may refuse localStorage
   get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } },

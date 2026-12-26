@@ -1,12 +1,16 @@
 // The state of the automatic tagging in the background, asked from time to time.
 import { $, api, plural, store } from "/static/ui.js";
-import { loadTags, otherFolder, refreshLoaded, state } from "/static/gallery.js";
+import { foundDuplicates, loadTags, otherFolders, refreshLoaded, state } from "/static/gallery.js";
 import { renderViewerText, textDirty } from "/static/viewer.js";
 import { settingsStatus } from "/static/settings.js";
 
 export let ocrInfo = { available: false };
 export let autoInfo = { state: "off", message: "" };
 export function setInfo(status, ocr) { autoInfo = status; ocrInfo = ocr; }
+
+// the files are still compared, to find the ones that are there twice
+export const finding = () => copies.working;
+let copies = { working: false };
 
 let timer, before = "", updated = 0, online = true;
 export function pollSoon(ms) { clearTimeout(timer); timer = setTimeout(poll, ms); }
@@ -25,18 +29,19 @@ export async function poll() {
   clearTimeout(timer);
   let next = 10000;
   try {
-    const { status: st, ocr, folder, kind_dropped: dropped } = await api("/api/auto");
-    otherFolder(folder);
-    setInfo(st, ocr);
+    const { status: st, ocr, folders, duplicates, kind_dropped: dropped } = await api("/api/auto");
+    otherFolders(folders);
+    setInfo(st, ocr); copies = duplicates;
     $("bulkOcr").hidden = !ocr.available;
     $("kindDropped").textContent = plural(dropped, "предложение", "предложения");
     $("kindNotice").hidden = !dropped || store.get("kindNotice") === "1";
-    const busy = ["loading", "embedding", "ocr", "tagging"].includes(st.state), bad = st.state === "error";
-    $("autoText").textContent = (LABEL[st.state] || (() => "Таговете са обновени"))(st);
+    const tagging = ["loading", "embedding", "ocr", "tagging"].includes(st.state), bad = st.state === "error";
+    const busy = tagging || copies.working, now = tagging || !copies.working ? st : copies;
+    $("autoText").textContent = now === copies ? `Търсене на дубликати: ${copies.done} от ${copies.total}` : (LABEL[st.state] || (() => "Таговете са обновени"))(st);
     $("autoStatus").title = st.message || "Настройки на автоматичното тагване";
-    const known = st.state !== "tagging" && st.total > 0;
+    const known = now.state !== "tagging" && now.total > 0;
     $("autoBar").hidden = !busy; $("autoBar").classList.toggle("wait", !known);
-    $("autoBar").firstElementChild.style.width = known ? `${Math.min(100, (100 * st.done) / st.total)}%` : "";
+    $("autoBar").firstElementChild.style.width = known ? `${Math.min(100, (100 * now.done) / now.total)}%` : "";
     for (const b of [$("autoStatus"), $("sideOpen")]) { b.classList.toggle("busy", busy); b.classList.toggle("err", bad); }
     const changed = before && ["ready", "disabled"].includes(st.state) && st.updated !== updated;
     if (changed) {
@@ -44,6 +49,7 @@ export async function poll() {
       window.dispatchEvent(new Event("tags-changed"));
       if (state.viewIndex >= 0 && !textDirty()) renderViewerText();
     }
+    if (state.news != null && copies.news !== state.news) await foundDuplicates();
     settingsStatus(changed);
     before = st.state; updated = st.updated;
     if (busy) next = 1500;

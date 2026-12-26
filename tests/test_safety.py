@@ -95,6 +95,20 @@ class OldDatabaseTest(Base):
         # new things begin with a value that changes nothing
         self.assertEqual(set(rows("SELECT kind, kind_by FROM images")), {("photo", "")})
 
+    def test_the_last_folder_becomes_the_choice(self):
+        self.old_database()
+        c = sqlite3.connect(self.db)
+        c.execute("INSERT INTO settings VALUES ('last_folder', '/sample/pics')")
+        c.commit()
+        c.close()
+        c = self.conn()
+        self.assertEqual(db.last_folders(c), ["/sample/pics"])
+        self.assertIsNone(c.execute("SELECT 1 FROM settings WHERE key = 'last_folder'").fetchone())
+        # which folders are open is no work of the user, so it asks for no new safety copy
+        before = backup.fingerprint(c)
+        db.set_last_folders(c, ["/a", "/b"])
+        self.assertEqual(backup.fingerprint(c), before)
+
     def test_the_copy_next_to_it_is_the_old_database(self):
         before = self.old_database()
         self.conn()
@@ -499,7 +513,7 @@ class UndoTest(Server):
                 self.c.executemany("INSERT INTO image_tags VALUES (?, ?, 'text', 0.8, 'x', NULL)", [(i, db._tag_id(self.c, name)) for i in ids])
         db.confirm_auto(self.c, ids[:1], ["договор"])
         found = lambda q="", **kw: db.search(self.c, q, **kw)["total"]
-        self.session.folder = "/x"
+        self.session.folders = ["/x"]
         self.assertEqual(self.ok("/api/images?review=1&suggest=" + quote("договор"))["total"], 49)  # not the confirmed one
         before = self.state()
         step = self.ok("/api/tags/decide", {"tags": ["договор"], "yes": ids[1:48], "no": ids[48:]})["undo"]
