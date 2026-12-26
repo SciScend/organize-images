@@ -725,7 +725,7 @@ export async function refreshAll() { await loadRoots(); await loadTags(); await 
 
 // ---------------------------------------------------------------- the side on small screens
 export function closeSide() {
-  if (!$("sidebar").classList.contains("show")) return;
+  if (!$("sidebar")?.classList.contains("show")) return;
   $("sidebar").classList.remove("show"); $("shade").hidden = true; $("content").inert = false; $(state.screen ? "tmSide" : "sideOpen").focus();
 }
 $("sideOpen").onclick = $("tmSide").onclick = () => { $("sidebar").classList.add("show"); $("shade").hidden = false; $("content").inert = true; $("sideClose").focus(); };

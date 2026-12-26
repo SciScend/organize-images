@@ -27,6 +27,7 @@ const LABEL = {
 };
 export async function poll() {
   clearTimeout(timer);
+  if (!$("app")) return;  // the program was closed from here
   let next = 10000;
   try {
     const { status: st, ocr, folders, duplicates, kind_dropped: dropped } = await api("/api/auto");

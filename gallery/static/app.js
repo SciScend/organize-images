@@ -17,6 +17,7 @@ $("qHelp").onclick = openHelp;
 $("helpClose").onclick = () => $("help").close();
 
 document.addEventListener("keydown", (e) => {
+  if (!$("app")) return;  // the program was closed from here
   const field = ["INPUT", "TEXTAREA", "SELECT"].includes(e.target.tagName) && e.target.type !== "checkbox";
   if (!field && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.code === "KeyZ") { e.preventDefault(); return undo(); }
   if (document.querySelector("dialog[open]")) return;  // the dialog has its own keys
