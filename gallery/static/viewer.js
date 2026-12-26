@@ -112,6 +112,7 @@ async function answer(action) {
 }
 
 // ---------------------------------------------------------------- kind
+const NEXT_KIND = { photo: "document", document: "other", other: "photo" };
 export function renderViewerKind() {
   const it = open();
   if (!it) return;
@@ -361,7 +362,7 @@ export function viewerKey(e) {
   else if (!typing && plain && e.key === "ArrowLeft") step(-1);
   else if (field || !plain) return;
   else if (e.code === "KeyD") run(() => setDocMode(!docMode));
-  else if (e.code === "KeyK") run(() => changeKind([open().id], open().kind === "photo" ? "document" : "photo"));
+  else if (e.code === "KeyK") run(() => changeKind([open().id], NEXT_KIND[open().kind]));
   else if (e.code === "KeyR") run(() => rotate([open().id], e.shiftKey ? -90 : 90));
   else if (e.code === "KeyC") run(() => answer("all"));
   else if (e.code === "KeyY") run(() => answer("confirm"));

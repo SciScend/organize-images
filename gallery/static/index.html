@@ -65,6 +65,7 @@
         <button type="button" data-kind="" aria-pressed="true">Всички <span class="n" data-n="all"></span></button>
         <button type="button" data-kind="photo" aria-pressed="false">Снимки <span class="n" data-n="photo"></span></button>
         <button type="button" data-kind="document" aria-pressed="false">Документи <span class="n" data-n="document"></span></button>
+        <button type="button" data-kind="other" aria-pressed="false">Други <span class="n" data-n="other"></span></button>
       </div>
     </div>
     <div class="viewhead">
@@ -102,7 +103,7 @@
           <button class="btn primary" id="bulkAdd" type="submit">Добави</button>
         </form>
         <button class="btn" id="bulkConfirm" type="button" title="Потвърди всички предложения на избраните снимки"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#check-check"/></svg><span>Потвърди предложенията</span></button>
-        <select class="field" id="bulkKind" aria-label="Вид на избраните" title="Вид на избраните"><option value="">Вид...</option><option value="photo">Снимка</option><option value="document">Документ</option><option value="auto">Автоматично</option></select>
+        <select class="field" id="bulkKind" aria-label="Вид на избраните" title="Вид на избраните"><option value="">Вид...</option><option value="photo">Снимка</option><option value="document">Документ</option><option value="other">Друго</option><option value="auto">Автоматично</option></select>
         <button class="btn" id="bulkRot" type="button" title="Завърти избраните надясно. Файловете не се променят."><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#rotate-cw"/></svg><span>Завърти</span></button>
         <button class="btn" id="bulkOcr" type="button" title="Прочети текста на избраните снимки, за да се търси по него" hidden><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#scan-text"/></svg><span>Разпознай текста</span></button>
       </div>
@@ -192,7 +193,7 @@
     <section class="vkind">
       <h3 id="vKindTitle">Вид</h3>
       <div class="row">
-        <div class="segment" id="vKind" role="group" aria-labelledby="vKindTitle"><button type="button" data-kind="photo" title="Смени вида (K)">Снимка</button><button type="button" data-kind="document" title="Смени вида (K)">Документ</button></div>
+        <div class="segment" id="vKind" role="group" aria-labelledby="vKindTitle"><button type="button" data-kind="photo" title="Смени вида (K)">Снимка</button><button type="button" data-kind="document" title="Смени вида (K)">Документ</button><button type="button" data-kind="other" title="Смени вида (K)">Друго</button></div>
         <span class="muted small" id="vKindBy"></span>
         <button class="btn quiet s" id="vKindAuto" type="button" title="Програмата да реши наново">Автоматично</button>
       </div>
@@ -224,7 +225,7 @@
         <div class="setting"><label for="s_learn_enabled">Учене от вашите тагове</label><p>Таг, сложен ръчно на поне 3 снимки, се предлага за много подобни снимки. Иска включено разпознаване.</p><input type="checkbox" id="s_learn_enabled"></div>
         <div class="setting"><label for="s_text_learn_enabled">Учене от текста</label><p>Таг, сложен ръчно на поне 3 прочетени документа, се предлага за документи с подобен текст.</p><input type="checkbox" id="s_text_learn_enabled"></div>
         <div class="setting"><label for="s_folder_enabled">Имена на папки</label><p>Снимките в папка "Вила" получават предложение "вила".</p><input type="checkbox" id="s_folder_enabled"></div>
-        <div class="setting"><label for="s_by_kind_enabled">Различно за снимки и документи</label><p>Документите се тагват по текста, правилата и папката, а снимките по външния си вид. За модела почти всички листове си приличат и той предлага грешни тагове.</p><input type="checkbox" id="s_by_kind_enabled"></div>
+        <div class="setting"><label for="s_by_kind_enabled">Различно според вида</label><p>Документите се тагват по текста, правилата и папката, а снимките по външния си вид. Другите, например картички, карти и екрани, се тагват и по двете. За модела почти всички листове си приличат и той предлага грешни тагове.</p><input type="checkbox" id="s_by_kind_enabled"></div>
         <h3>Колко строго</h3>
         <div class="setting"><label for="s_vocab_threshold">Разпознаване</label><p>Колко сигурен трябва да е моделът.</p><select class="field" id="s_vocab_threshold"><option value="0.03">Строго: по-малко, но по-точни</option><option value="0.01">Нормално</option><option value="0.003">Свободно: повече, но с грешки</option></select></div>
         <div class="setting"><label for="s_learn_similarity">Учене от вашите тагове</label><p>Колко да си приличат снимките.</p><select class="field" id="s_learn_similarity"><option value="0.9">Строго: почти еднакви</option><option value="0.85">Нормално</option><option value="0.8">Свободно: и по-различни</option></select></div>
@@ -254,7 +255,7 @@
       <div role="tabpanel" id="panel_text" aria-labelledby="tab_text" data-panel="text" hidden>
         <div id="ocrMissing" hidden></div>
         <div class="setting"><label for="s_ocr_enabled">Чети текста автоматично</label><p>На български и английски, на този компютър. По-бавно е от останалото тагване.</p><input type="checkbox" id="s_ocr_enabled"></div>
-        <div class="setting"><label for="s_ocr_scope">Кои снимки</label><p>Всяка снимка се чете само веднъж.</p><select class="field" id="s_ocr_scope"><option value="tags">Документите и тагнатите ръчно</option><option value="all">Всички снимки (бавно)</option></select></div>
+        <div class="setting"><label for="s_ocr_scope">Кои снимки</label><p>Всяка снимка се чете само веднъж.</p><select class="field" id="s_ocr_scope"><option value="tags">Документите, другите и тагнатите ръчно</option><option value="all">Всички снимки (бавно)</option></select></div>
         <div class="setting"><label for="s_ocr_tags">И снимките с тези тагове</label><p>Няколко се разделят със запетая.</p><input class="field" type="text" id="s_ocr_tags" placeholder="документ, фактура, скрийншот" list="tagList"></div>
         <div id="ocrInfo"></div>
         <div class="setting"><label for="s_texts_dir">Папка за поправените текстове</label><p><span id="textsInfo"></span></p><input class="field" type="text" id="s_texts_dir" placeholder="по подразбиране: texts до базата"></div>
@@ -323,7 +324,7 @@
         <dt><kbd class="kbd">R</kbd> , <kbd class="kbd">Shift</kbd> <kbd class="kbd">R</kbd></dt><dd>завърта надясно, наляво</dd>
         <dt><kbd class="kbd">Y</kbd> , <kbd class="kbd">N</kbd></dt><dd>потвърждава или отхвърля отбелязаното предложение</dd>
         <dt><kbd class="kbd">C</kbd></dt><dd>потвърждава всички предложения</dd>
-        <dt><kbd class="kbd">K</kbd></dt><dd>сменя вида: снимка или документ</dd>
+        <dt><kbd class="kbd">K</kbd></dt><dd>сменя вида: снимка, документ, друго</dd>
         <dt><kbd class="kbd">D</kbd></dt><dd>снимка и текст един до друг</dd>
         <dt><kbd class="kbd">Ctrl</kbd> <kbd class="kbd">S</kbd></dt><dd>запазва текста</dd>
         <dt><kbd class="kbd">Esc</kbd></dt><dd>връща мащаба, после затваря</dd>

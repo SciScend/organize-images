@@ -16,7 +16,9 @@ export const state = {
 const cards = new Map();     // photo id -> its element, only for the photos near the visible part
 const expanded = new Set();  // photos that show all their tags
 const VIEWS = { "": "Всички снимки", untagged: "Без тагове", review: "За преглед", check_text: "Текст за проверка" };
-const KIND = { photo: "Снимки", document: "Документи" };
+const KIND = { photo: "Снимки", document: "Документи", other: "Други" };
+const NONE_OF_KIND = { photo: ["image", "Тук няма обикновени снимки"], document: ["file-text", "Тук няма документи"],
+  other: ["shapes", "Тук няма други изображения", "Тук идват картички, плакати, карти, схеми и екрани с малко текст. "] };
 
 const roomy = () => state.view === "review" && !state.suggest;  // big cards with every suggestion
 
@@ -97,7 +99,7 @@ export function renderCount() {
   const q = $("q").value.trim();
   const clear = btn({ label: "Изчисти търсенето", icon: "x", onclick: () => search("") });
   const all = state.view ? btn({ label: "Покажи всички снимки", icon: "images", onclick: () => setView("") })
-    : btn({ label: "Покажи и снимките, и документите", icon: "images", onclick: () => setKind("") });
+    : btn({ label: "Покажи всички видове", icon: "images", onclick: () => setKind("") });
   const inside = [state.view && VIEWS[state.view], state.kind && KIND[state.kind]].filter(Boolean).map((x) => `"${x}"`).join(" и ");
   if (state.like && !q && !state.kind) showEmpty({ icon: "images", title: "Няма подобни снимки", text: "Сравняват се само снимките, които програмата вече е разгледала.",
     actions: [btn({ label: "Покажи всички снимки", icon: "images", onclick: () => setView("") })] });
@@ -106,8 +108,8 @@ export function renderCount() {
   else if (state.view === "untagged") showEmpty({ icon: "tag", title: "Всички снимки имат тагове", actions: [all] });
   else if (state.view === "review") showEmpty({ icon: "list-checks", title: "Няма предложения за преглед", text: "Новите предложения ще се появят тук.", actions: [all] });
   else if (state.view === "check_text") showEmpty({ icon: "file-text", title: "Няма текст за проверка", text: "Тук идват текстовете, които са отбелязани за проверка.", actions: [all] });
-  else if (state.kind) showEmpty({ icon: state.kind === "photo" ? "image" : "file-text", title: state.kind === "photo" ? "Тук няма обикновени снимки" : "Тук няма документи",
-    text: "Видът се познава автоматично, а от отворената снимка се сменя ръчно.", actions: [all] });
+  else if (state.kind) showEmpty({ icon: NONE_OF_KIND[state.kind][0], title: NONE_OF_KIND[state.kind][1],
+    text: (NONE_OF_KIND[state.kind][2] || "") + "Видът се познава автоматично, а от отворената снимка се сменя ръчно.", actions: [all] });
   else showEmpty({ icon: "images", title: "В папката няма снимки", text: "Сложете снимки в нея и пресканирайте, или отворете друга папка.",
     actions: [btn({ label: "Пресканирай", icon: "refresh-cw", onclick: () => $("rescan").click() }), btn({ label: "Смени папката", icon: "folder-open", onclick: changeFolder })] });
 }
@@ -424,13 +426,13 @@ export async function changeTags(action, ids, tags) {
     return true;
   } catch (e) { fail(e); }
 }
-// "photo", "document", or "auto" for the program to decide again
+// "photo", "document", "other", or "auto" for the program to decide again
 export async function changeKind(ids, kind) {
   if (!ids.length) return;
   try {
     const data = await api("/api/kind", { ids, kind });
     applyKinds(data.kinds);
-    const what = { photo: "Вид снимка", document: "Вид документ", auto: "Видът ще се познае автоматично" }[kind];
+    const what = { photo: "Вид снимка", document: "Вид документ", other: "Вид друго", auto: "Видът ще се познае автоматично" }[kind];
     toast(ids.length > 1 ? `${what} (${photos(ids.length)})` : what, { action: "Отмени", run: () => undo(data.undo) });
   } catch (e) { fail(e); }
 }
