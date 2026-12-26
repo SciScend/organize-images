@@ -8,6 +8,7 @@ const TAGS_ON_CARD = 5;
 export const state = {
   items: [], byId: new Map(), total: 0, loading: false, done: false, failed: false, reqId: 0, listId: 0,
   view: "", kind: store.get("kind") || "", selected: new Map(), lastClicked: null, viewIndex: -1, tags: [], folder: null, counts: {}, marks: [],
+  suggest: "",  // the tag of the review by tag
   touched: new Set(),  // photos changed since the list was loaded; they may not be in it any more
 };
 const cards = new Map();     // photo id -> its element, only for the photos near the visible part
@@ -15,15 +16,19 @@ const expanded = new Set();  // photos that show all their tags
 const VIEWS = { "": "Всички снимки", untagged: "Без тагове", review: "За преглед", check_text: "Текст за проверка" };
 const KIND = { photo: "Снимки", document: "Документи" };
 
+const roomy = () => state.view === "review" && !state.suggest;  // big cards with every suggestion
+
 // ---------------------------------------------------------------- list
 function query() {
   const p = new URLSearchParams({ q: $("q").value, sort: $("sort").value });
   if (state.view) p.set(state.view, "1");
+  if (state.suggest) p.set("suggest", state.suggest);
   if (state.kind) p.set("kind", state.kind);
   return p;
 }
 export async function reload() {
   Object.assign(state, { items: [], byId: new Map(), total: 0, done: false, failed: false, lastClicked: null, touched: new Set(), listId: state.listId + 1 });
+  if (state.suggest) state.selected.clear();
   expanded.clear();
   $("qClear").hidden = !$("q").value;
   $("empty").hidden = true;
@@ -31,6 +36,7 @@ export async function reload() {
   clearGrid(); $("scroll").scrollTop = 0;
   renderTagList();
   try { await loadMore(true); } finally { clearTimeout(waiting); }
+  if (state.suggest) await selectAll();  // every photo is a "yes" until its mark is taken away
 }
 function skeleton() {
   $("grid").style.setProperty("--columns", measure());
@@ -81,7 +87,7 @@ export function renderCount() {
   $("viewTitle").textContent = title();
   $("count").textContent = photos(state.total);
   $("selAll").disabled = !state.total;
-  $("startReview").hidden = state.view !== "review" || !state.total;
+  $("startReview").hidden = state.view !== "review" || !state.total || !!state.suggest;
   if (state.total) { $("empty").hidden = true; return; }
   const q = $("q").value.trim();
   const clear = btn({ label: "Изчисти търсенето", icon: "x", onclick: () => search("") });
@@ -105,12 +111,27 @@ export function setKind(kind) {
   return reload();
 }
 export function setView(view) {
+  if (state.suggest) { state.suggest = ""; state.selected.clear(); syncSelection(); }
   state.view = view;
   renderViews(); closeSide();
   return reload();
 }
+export function reviewTag(name) {
+  state.suggest = name; state.selected.clear();
+  renderByTag(); syncSelection();
+  return reload();
+}
+const waitingTags = () => state.tags.filter((t) => t.auto).sort((a, b) => b.auto - a.auto || a.name.localeCompare(b.name));
+function renderByTag() {
+  const list = waitingTags(), box = $("byTag");
+  box.hidden = state.view !== "review" || (!list.length && !state.suggest);
+  if (state.suggest && !list.some((t) => t.name === state.suggest)) list.unshift({ name: state.suggest, auto: 0 });
+  box.replaceChildren(el("option", { value: "" }, "Всички предложения"), ...list.map((t) => el("option", { value: t.name }, `${t.name} (${number(t.auto)})`)));
+  box.value = state.suggest;
+}
 export function search(q) { $("q").value = q; return reload(); }
 function renderViews() {
+  renderByTag();
   document.querySelectorAll("#views [data-view]").forEach((b) => b.setAttribute("aria-current", b.dataset.view === state.view));
   $("viewTitle").textContent = title();
   document.querySelector("#views [data-view=check_text]").hidden = state.kind === "photo" && state.view !== "check_text" && !state.counts.check_text;
@@ -129,14 +150,14 @@ const near = new IntersectionObserver((es) => {
 }, { root: $("scroll"), rootMargin: `${NEAR}px 0px` });
 
 function measure() {
-  const least = state.view === "review" ? 272 : innerWidth <= 640 ? 150 : 196, gap = 16;
+  const least = roomy() ? 272 : innerWidth <= 640 ? 150 : 196, gap = 16;
   const w = $("grid").clientWidth;
   return Math.max(1, Math.floor((w + gap) / (Math.min(least, w) + gap)));
 }
 function clearGrid() { near.disconnect(); cards.clear(); blocks = []; columns = 0; $("grid").replaceChildren(); }
 // makes boxes for the photos that do not have one yet
 function layOut() {
-  if (!columns) { columns = measure(); $("grid").style.setProperty("--columns", columns); $("grid").classList.toggle("review", state.view === "review"); }
+  if (!columns) { columns = measure(); $("grid").style.setProperty("--columns", columns); $("grid").classList.toggle("review", roomy()); }
   const size = columns * ROWS, last = blocks[blocks.length - 1];
   if (last && last.live) { drain(last, true); fill(last); }  // it may have had room for more
   while (blocks.length * size < state.items.length) {
@@ -151,7 +172,7 @@ function layOut() {
 const photosOf = (b) => state.items.slice(b.from, b.from + columns * ROWS);
 function guess(b) {
   const w = $("grid").clientWidth / columns;
-  return Math.ceil(photosOf(b).length / columns) * (state.view === "review" ? w * .75 + 190 : w + 70);
+  return Math.ceil(photosOf(b).length / columns) * (roomy() ? w * .75 + 190 : w + 70);
 }
 function fill(b) {
   if (!b || b.live) return;
@@ -190,15 +211,15 @@ function card(it) {
     "aria-label": `${it.name}. ${it.tags.length ? `Тагове: ${it.tags.join(", ")}` : "Без тагове"}` }, img);
   const check = el("button", { type: "button", className: "check", role: "checkbox", "aria-checked": String(sel), "data-key": "check:",
     title: "Избери (Интервал). С Shift избира поредица.", "aria-label": `Избери ${it.name}` }, icon("check", "s"));
-  const fit = el("div", { className: "fit " + (w / h >= (state.view === "review" ? 4 / 3 : 1) ? "wide" : "tall") }, open, check);
+  const fit = el("div", { className: "fit " + (w / h >= (roomy() ? 4 / 3 : 1) ? "wide" : "tall") }, open, check);
   fit.style.aspectRatio = `${w} / ${h}`;
   const c = el("div", { className: "card" + (sel ? " sel" : ""), role: "listitem", "aria-posinset": it.index + 1, "aria-setsize": state.total },
     el("div", { className: "ph" }, fit),
-    el("div", { className: "meta" }, el("div", { className: "fname", title: it.path }, it.name), state.view === "review" ? reviewPart(it) : cardTags(it)));
+    el("div", { className: "meta" }, el("div", { className: "fname", title: it.path }, it.name), state.suggest ? answerPart(it) : roomy() ? reviewPart(it) : cardTags(it)));
   c.dataset.id = it.id;
   check.onclick = (ev) => toggleSelect(it.index, ev.shiftKey);
   open.onclick = (ev) => {
-    if (ev.shiftKey || ev.ctrlKey || ev.metaKey || state.selected.size) toggleSelect(it.index, ev.shiftKey);
+    if (ev.shiftKey || ev.ctrlKey || ev.metaKey || state.selected.size || state.suggest) toggleSelect(it.index, ev.shiftKey);
     else openViewer(it.index);
   };
   cards.set(it.id, c);
@@ -230,6 +251,12 @@ export function suggestionRows(it) {
       btn({ icon: "check", small: true, title: `Потвърди: ${t}`, "data-key": `ok:${t}`, onclick: () => changeTags("confirm", [it.id], [t]) }),
       btn({ icon: "x", small: true, title: `Отхвърли: ${t}. Няма да се предложи пак за тази снимка`, "data-key": `no:${t}`, onclick: () => changeTags("remove", [it.id], [t]) }));
   });
+}
+// in the review by tag: why it is suggested, or that it was answered in the opened photo
+function answerPart(it) {
+  const info = it.info[state.suggest], pct = percent(info);
+  if (!it.auto.includes(state.suggest)) return el("div", { className: "done" }, icon("check", "s"), "Прегледана");
+  return el("div", { className: "why" }, pct != null && `${pct}% `, sourceText(info));
 }
 function reviewPart(it) {
   const mine = it.tags.filter((t) => !it.auto.includes(t));
@@ -301,7 +328,9 @@ export function syncSelection() {
     c.classList.toggle("sel", on); c.querySelector(".check").setAttribute("aria-checked", on);
   }
   const n = state.selected.size;
-  $("grid").classList.toggle("selecting", n > 0);
+  $("grid").classList.toggle("selecting", n > 0 || !!state.suggest);
+  $("decide").hidden = !state.suggest || !state.items.length;
+  if (state.suggest) { $("bulk").hidden = true; return renderDecide(); }
   $("bulk").hidden = !n;
   if (!n) return;
   $("selCount").textContent = plural(n, "избрана", "избрани");
@@ -332,6 +361,33 @@ async function selectAll() {
   if (state.failed || state.listId !== list) return;  // failed, or another search began meanwhile
   for (const it of state.items) state.selected.set(it.id, it);
   syncSelection();
+}
+
+// ---------------------------------------------------------------- review by tag
+function answers() {
+  const open = state.items.filter((it) => it.auto.includes(state.suggest));
+  return [open.filter((it) => state.selected.has(it.id)), open.filter((it) => !state.selected.has(it.id))].map((l) => l.map((it) => it.id));
+}
+function renderDecide() {
+  const [yes, no] = answers();
+  $("decideTag").textContent = `Това ли е "${state.suggest}"?`;
+  $("decideOk").textContent = [yes.length && `Потвърди ${number(yes.length)}`, no.length && `${yes.length ? "отхвърли" : "Отхвърли"} ${number(no.length)}`].filter(Boolean).join(", ") || "Следващ таг";
+  $("decideOk").disabled = !state.done;
+}
+async function decide() {
+  const [yes, no] = answers(), name = state.suggest;
+  $("decideOk").disabled = true;
+  try {
+    if (yes.length || no.length) {
+      const data = await api("/api/tags/decide", { tags: [name], yes, no });
+      toast(`${name}: ${[yes.length && `${number(yes.length)} потвърдени`, no.length && `${number(no.length)} отхвърлени`].filter(Boolean).join(", ")}`,
+        { action: "Отмени", run: () => undo(data.undo) });
+      pollSoon(4500);
+    }
+    await loadTags();
+    await reviewTag(waitingTags().find((t) => t.name !== name)?.name || "");  // the next one with most suggestions
+    focusPhoto(0);
+  } catch (e) { fail(e); renderDecide(); }
 }
 
 const DONE = { add: "Добавено", remove: "Махнато", confirm: "Потвърдено", unconfirm: "Върнато за преглед" };
@@ -532,4 +588,7 @@ $("bulkRot").onclick = () => rotate(selectedIds(), 90);
 $("bulkOcr").onclick = () => requestOcr(selectedIds());
 $("selAll").onclick = () => (state.done ? selectAll() : busy($("selAll"), "Избиране...", selectAll));
 $("selNone").onclick = clearSelection;
+$("byTag").onchange = (e) => reviewTag(e.target.value);
+$("decideStop").onclick = () => { $("byTag").focus(); reviewTag(""); };
+$("decideOk").onclick = decide;
 $("startReview").onclick = () => openViewer(Math.max(0, state.items.findIndex((it) => it.auto.length)));

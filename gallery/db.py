@@ -530,7 +530,9 @@ def search(
     limit: int = 200,
     folder: str = "",
     kind: str = "",
+    suggest: str = "",
 ) -> dict:
+    """suggest: only the photos for which this tag is suggested and not answered yet."""
     include, exclude = parse_query(q)
     all_tags = conn.execute("SELECT id, name FROM tags").fetchall()
 
@@ -571,6 +573,9 @@ def search(
         where.append("i.id NOT IN (SELECT image_id FROM image_tags)")
     if review:
         where.append("i.id IN (SELECT image_id FROM image_tags WHERE source != 'manual')")
+    if suggest:
+        where.append("i.id IN (SELECT it.image_id FROM image_tags it JOIN tags t ON t.id = it.tag_id WHERE t.name = ? AND it.source != 'manual')")
+        params.append(suggest)
     if check_text:
         where.append("i.id IN (SELECT image_id FROM ocr WHERE review = 1)")
 

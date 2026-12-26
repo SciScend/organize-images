@@ -83,6 +83,7 @@ main { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: var(--s2) var(-
 .card .tag { font-size: var(--t-xs); min-height: 22px; }
 .card .rest { border: 0; background: none; color: var(--muted); font-size: var(--t-xs); cursor: pointer; padding: 0 5px; border-radius: var(--r-s); }
 .card .rest:hover { background: var(--control); color: var(--ink); }
+.card .why { margin-top: 4px; font-size: var(--t-xs); color: var(--muted); overflow-wrap: anywhere; }
 .card .done { display: flex; align-items: center; gap: 5px; margin-top: 6px; font-size: var(--t-s); color: var(--muted); }
 #sentinel { min-height: 40px; display: grid; place-items: center; padding: var(--s4); }
 
@@ -233,6 +234,12 @@ main { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: var(--s2) var(-
   #kinds { flex: 1 0 100%; }
   #kinds button { flex: 1 1 auto; padding: 0 6px; }
   .viewhead h1 { font-size: var(--t-l); }
+  .viewhead:has(#byTag:not([hidden])) { flex-wrap: wrap; }
+  .viewhead:has(#byTag:not([hidden])) .titles { flex: 1 0 100%; flex-direction: row; align-items: baseline; gap: var(--s2); }
+  .viewhead:has(#byTag:not([hidden])) .gap { display: none; }
+  .viewhead #byTag { flex: 1 1 0; }
+  #decide .grow { flex: 1 0 calc(100% - 60px); }
+  #decide .btn.primary { flex: 1 0 100%; }
   .viewhead { gap: var(--s1); }
   .titles { flex-direction: column; gap: 0; }
   .titles span { font-size: var(--t-s); }

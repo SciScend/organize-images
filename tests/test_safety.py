@@ -14,6 +14,7 @@ import zipfile
 from datetime import datetime
 from pathlib import Path
 from unittest import mock
+from urllib.parse import quote
 
 from PIL import Image
 
@@ -487,6 +488,27 @@ class UndoTest(Server):
         for before, _ in reversed(states):
             self.ok("/api/undo", {})
             self.assertEqual(self.state(), before)
+
+    def test_answers_for_one_tag_on_many_photos(self):
+        """The review by tag: some photos are a yes and some a no, and it is one step back."""
+        with self.c:
+            self.c.executemany("INSERT INTO images(path, name, size, mtime) VALUES (?, 'x', 1, 1)", [(f"/x/{i}",) for i in range(50)])
+            ids = [r[0] for r in self.c.execute("SELECT id FROM images WHERE path LIKE '/x/%' ORDER BY id")]
+            for name in ("договор", "сметка"):
+                self.c.executemany("INSERT INTO image_tags VALUES (?, ?, 'text', 0.8, 'x', NULL)", [(i, db._tag_id(self.c, name)) for i in ids])
+        db.confirm_auto(self.c, ids[:1], ["договор"])
+        found = lambda q="", **kw: db.search(self.c, q, **kw)["total"]
+        self.session.folder = "/x"
+        self.assertEqual(self.ok("/api/images?review=1&suggest=" + quote("договор"))["total"], 49)  # not the confirmed one
+        before = self.state()
+        step = self.ok("/api/tags/decide", {"tags": ["договор"], "yes": ids[1:48], "no": ids[48:]})["undo"]
+        self.assertEqual((found(suggest="договор"), found(suggest="сметка"), found("таг:договор")), (0, 50, 48))
+        db.remove_tags(self.c, ids[48:], ["договор"])  # already rejected
+        self.ok("/api/undo", {"id": step})
+        self.assertEqual(self.state(), before)
+        for wrong in ({"tags": ["договор"]}, {"tags": [], "yes": ids}, {"tags": ["а", "б"], "yes": ids}, {"tags": ["договор"], "yes": 3}):
+            self.assertEqual(self.ask("/api/tags/decide", wrong)[0], 400, wrong)
+        self.assertEqual(self.state(), before)
 
     def test_undo_of_many(self):
         with self.c:

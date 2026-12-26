@@ -163,8 +163,8 @@ def make_handler(db_path: Path, thumbs: Path, session: Session):
                 raise Problem(f"Невалиден {name}")
             return n
 
-        def _ids(self, conn, body: dict) -> list[int]:
-            raw = body.get("ids")
+        def _ids(self, conn, body: dict, key: str = "ids") -> list[int]:
+            raw = body.get(key)
             if not isinstance(raw, list) or not raw:
                 raise Problem("Изберете снимки")
             ids = list(dict.fromkeys(self._number(i, "номер на снимка") for i in raw))
@@ -367,6 +367,7 @@ def make_handler(db_path: Path, thumbs: Path, session: Session):
                             limit=min(self._number(qs.get("limit", 200), "брой"), 1000),
                             folder=session.folder,
                             kind=kind,
+                            suggest=qs.get("suggest", ""),
                         )
                     )
                 if url.path == "/api/tags":
@@ -462,6 +463,20 @@ def make_handler(db_path: Path, thumbs: Path, session: Session):
                     }[path]
                     return self._changed(conn, f"{label}: {', '.join(tags)}" if tags else label, ids, tags or None,
                                          lambda: act(conn, ids, tags))
+                if path == "/api/tags/decide":  # the answers for one suggested tag on many photos at once
+                    tags = self._tag_list(body)
+                    if len(tags) != 1:
+                        raise Problem("Въведете таг")
+                    yes, no = (self._ids(conn, body, k) if body.get(k) else [] for k in ("yes", "no"))
+                    if not yes and not no:
+                        raise Problem("Изберете снимки")
+
+                    def decide():
+                        if yes:
+                            db.confirm_auto(conn, yes, tags)
+                        if no:
+                            db.remove_tags(conn, no, tags)
+                    return self._changed(conn, f"преглед на {tags[0]}", [*yes, *no], tags, decide)
                 if path == "/api/tags/rename":
                     old, new = " ".join(self._words(body, "old").split()).lower(), db.normalize_tag(self._words(body, "new"))
                     if not old or not new:

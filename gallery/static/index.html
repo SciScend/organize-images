@@ -67,6 +67,7 @@
     <div class="viewhead">
       <div class="titles"><h1 id="viewTitle">Всички снимки</h1><span class="muted" id="count" role="status"></span></div>
       <span class="gap"></span>
+      <select class="field" id="byTag" aria-label="Преглед по таг" title="Всички снимки с едно предложение наведнъж" hidden></select>
       <button class="btn primary" id="startReview" type="button" title="Снимка по снимка, само с клавишите" hidden><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#list-checks"/></svg><span>Преглед един по един</span></button>
       <button class="btn quiet" id="selAll" type="button"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#square-check"/></svg><span>Избери всички</span></button>
       <select class="field" id="sort" aria-label="Подредба">
@@ -81,6 +82,13 @@
       <div class="empty" id="empty" hidden></div>
       <div id="sentinel"></div>
     </main>
+    <div class="bulk" id="decide" role="region" aria-label="Преглед по таг" hidden>
+      <div class="line">
+        <button class="btn quiet only" id="decideStop" type="button" title="Към всички предложения (Esc)" aria-label="Към всички предложения"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#x"/></svg></button>
+        <div class="grow"><strong id="decideTag"></strong> <span class="muted">Махнете отметката от грешните снимки.</span></div>
+        <button class="btn primary" id="decideOk" type="button"></button>
+      </div>
+    </div>
     <div class="bulk" id="bulk" role="region" aria-label="Избрани снимки" hidden>
       <div class="line">
         <button class="btn quiet only" id="selNone" type="button" title="Откажи избора (Esc)" aria-label="Откажи избора"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#x"/></svg></button>
