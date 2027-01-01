@@ -148,7 +148,7 @@ ENGLISH = {
     "Файл": "File",
     "Снимките, които приличат най-много на тази": "The photos that look most like this one",
     "Покажи подобни": "Show similar",
-    "Отвори в нов раздел": "Open in a new tab of the browser",
+    "Отвори в нов раздел": "Open in a new tab",
 
     # settings
     "Език": "Language",
@@ -398,7 +398,7 @@ ENGLISH = {
     "Обратно към търсенето": "Back to the search",
     'Обратно към "{view}"': 'Back to "{view}"',
     "Всички тагове": "All tags",
-    "Близки": "Close",
+    "Близки": "Close matches",
     "{n} копие|{n} копия": "{n} copy|{n} copies",
     "Файлът не може да се прочете": "The file cannot be read",
     "Тагове: {tags}": "Tags: {tags}",
@@ -539,7 +539,7 @@ ENGLISH = {
     "Автоматичното четене е изключено.": "Automatic reading is off.",
     "При тези настройки няма нови снимки за четене.": "With these settings there are no new photos to read.",
     "При тези настройки ще се прочетат още {photos}, {time}. Галерията може да се ползва през това време.":
-        "With these settings {photos} more will be read, {time}. You can use the gallery meanwhile.",
+        "These settings add {photos} to read, {time}. You can use the gallery meanwhile.",
     "Описание за модела: {tag}": "Description for the model: {tag}",
     "Включена дума": "Word in use",
     "Включена: {tag}": "In use: {tag}",
@@ -555,7 +555,7 @@ ENGLISH = {
     'Още няма правила. Пример: думи "ЕВН, електроенергия" дават таг "ток".': 'No rules yet. Example: the words "EVN, electricity" give the tag "power".',
     "Папка: {folder}": "Folder: {folder}",
     "{tags} на {photos}": "{tags} on {photos}",
-    "{n} ваш таг|{n} ваши тага": "{n} tag of yours|{n} tags of yours",
+    "{n} ваш таг|{n} ваши тага": "{n} of your tags|{n} of your tags",
     "Върни": "Restore",
     "Върни копието от {date}": "Restore the backup from {date}",
     "Още няма копия.": "No backups yet.",
