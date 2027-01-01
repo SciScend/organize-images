@@ -37,6 +37,11 @@ class PatternTest(unittest.TestCase):
                          ([("таг", "вила"), ("година", "2023"), ("", "море"), ("", "друго:нещо")], [("папка", "стара къща"), ("", "а б")]))
         self.assertEqual(db.parse_query("таг: вила"), ([("", "таг:"), ("", "вила")], []))
 
+    def test_query_fields_in_english(self):
+        self.assertEqual(db.parse_query('tag:вила -folder:"стара къща" Year:2023 море hashtag:x tags:y'),
+                         ([("таг", "вила"), ("година", "2023"), ("", "море"), ("", "hashtag:x"), ("", "tags:y")], [("папка", "стара къща")]))
+        self.assertEqual(db.split_query('red car tag:"вила" year:2023'), ("red car", 'tag:"вила" year:2023'))
+
 
 class SearchTest(unittest.TestCase):
     def setUp(self):
