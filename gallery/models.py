@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from .ai import DEFAULT_MODEL, DOWNLOAD_SIZE, NoModel, _watch_download, online
+from .lang import said, tr
 
 IDLE = 600    # seconds after which a model that nobody uses leaves the memory
 QUIET = 10    # seconds after a search in which the work in the background stands still
@@ -176,10 +177,10 @@ class Models:
                             self._check(file)
                 self.progress["done"] = before + self.size(key)
             except NoModel as e:
-                self._errors[key] = str(e)
+                self._errors[key] = said(e)
             except Exception as e:  # no internet, no space: many libraries, each with its own errors
                 logging.getLogger(__name__).warning("download of %s", key, exc_info=True)
-                self._errors[key] = f"{NAMES[key]} не може да се изтегли. Нужни са интернет и място на диска. ({type(e).__name__})"
+                self._errors[key] = tr("{name} не може да се изтегли. Нужни са интернет и място на диска. ({why})", name=NAMES[key], why=type(e).__name__)
         then()
 
     def _check(self, file: File) -> None:
@@ -192,7 +193,7 @@ class Models:
         if not right:
             path.resolve().unlink(missing_ok=True)
             path.unlink(missing_ok=True)
-            raise NoModel(f"Файлът {file.name} на модела е повреден и е изтрит. Изтеглете го отново.")
+            raise NoModel(tr("Файлът {name} на модела е повреден и е изтрит. Изтеглете го отново.", name=file.name))
         self._checked.add(file)
 
     # ------------------------------------------------ in memory
@@ -203,7 +204,7 @@ class Models:
         Raises NoModel when it is not on this computer. on_download: get `look` first when it is not there; told the bytes so far."""
         with self._state:
             if self._closed:
-                raise NoModel("Програмата спира.")
+                raise NoModel(tr("Програмата спира."))
             self._users[key] += 1
         try:
             yield self._get(key, on_download)
@@ -219,19 +220,19 @@ class Models:
                 try:
                     if self.given is not None:
                         if key not in self.given:
-                            raise NoModel(f"Моделът {NAMES[key]} не е изтеглен.")
+                            raise NoModel(tr("Моделът {name} не е изтеглен.", name=NAMES[key]))
                         self._loaded[key] = self.given[key]()
                     else:
                         if on_download is None and not self.there(key):
-                            raise NoModel(f"Моделът {NAMES[key]} не е изтеглен.")
+                            raise NoModel(tr("Моделът {name} не е изтеглен.", name=NAMES[key]))
                         for file in FILES.get(key, ()):
                             self._check(file)
                         self._loaded[key] = LOADERS[key](self.folder, self.look, on_download)
                     self._errors.pop(key, None)
                 except Exception as e:
-                    self._errors[key] = (str(e) if isinstance(e, NoModel) else
-                                         f"Липсва библиотека: {e.name}. Затворете галерията и пуснете в папката на програмата: uv sync"
-                                         if isinstance(e, ImportError) and e.name else f"Моделът {NAMES[key]} не може да се зареди: {e}")
+                    self._errors[key] = (said(e) if isinstance(e, NoModel) else
+                                         tr("Липсва библиотека: {name}. Затворете галерията и пуснете в папката на програмата: uv sync", name=e.name)
+                                         if isinstance(e, ImportError) and e.name else tr("Моделът {name} не може да се зареди: {why}", name=NAMES[key], why=said(e)))
                     raise
                 finally:
                     self._loading.discard(key)

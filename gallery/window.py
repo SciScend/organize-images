@@ -12,14 +12,17 @@ import webbrowser
 from datetime import datetime
 from pathlib import Path
 
+from .lang import DEFAULT, say, tr
+
 APP_ID = "organize-images"  # name of the menu entry and class of the window, so that the desktop connects them
-APP_NAME = "Галерия"
+APP_NAME = tr("Галерия")
 
 # Browsers that open a page in a window of its own, without tabs and address bar
 BROWSERS = ("brave-browser", "brave", "google-chrome", "google-chrome-stable", "chromium", "chromium-browser",
             "microsoft-edge", "vivaldi")
 LOG_LIMIT = 1_000_000
 ICON = Path(__file__).parent / "icons" / "48.png"
+language = lambda: DEFAULT  # of the messages on the desktop, asked for each one; __main__.py knows where the choice is
 
 
 # ---------------------------------------------------------------- log, messages
@@ -58,16 +61,18 @@ def show_error(text: str) -> None:
     """A message that stays on the desktop until it is read."""
     if not has_display():
         return
+    text, name = say(text, language()), say(APP_NAME, language())
     if shutil.which("zenity"):
-        _run("zenity", "--error", "--no-markup", "--width=440", f"--title={APP_NAME}", f"--window-icon={ICON}", f"--text={text}")
+        _run("zenity", "--error", "--no-markup", "--width=440", f"--title={name}", f"--window-icon={ICON}", f"--text={text}")
     elif shutil.which("notify-send"):
-        _run("notify-send", "--urgency=critical", f"--icon={ICON}", f"--app-name={APP_NAME}", APP_NAME, text)
+        _run("notify-send", "--urgency=critical", f"--icon={ICON}", f"--app-name={name}", name, text)
 
 
 def notify(text: str) -> None:
     """A message that goes away by itself."""
     if has_display() and shutil.which("notify-send"):
-        _run("notify-send", f"--icon={ICON}", f"--app-name={APP_NAME}", APP_NAME, text)
+        name = say(APP_NAME, language())
+        _run("notify-send", f"--icon={ICON}", f"--app-name={name}", name, say(text, language()))
 
 
 # ---------------------------------------------------------------- the window

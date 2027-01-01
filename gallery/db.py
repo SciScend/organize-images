@@ -14,13 +14,15 @@ from pathlib import Path
 
 from PIL import Image, UnidentifiedImageError
 
+from .lang import LANGUAGES, stored, tr
+
 VERSION = 4  # of the schema, kept in PRAGMA user_version; 0 is every database before it was counted
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".tif", ".tiff"}
 # files the user may miss in the gallery: a scan counts them, so that they do not just vanish
-OTHER_EXTS = {**dict.fromkeys((".heic", ".heif", ".avif", ".jxl", ".dng", ".cr2", ".cr3", ".nef", ".arw", ".raw"), "формат, който още не се чете"),
-              **dict.fromkeys((".mp4", ".mov", ".avi", ".mkv", ".webm", ".3gp", ".m4v", ".mts"), "видео"),
+OTHER_EXTS = {**dict.fromkeys((".heic", ".heif", ".avif", ".jxl", ".dng", ".cr2", ".cr3", ".nef", ".arw", ".raw"), tr("формат, който още не се чете")),
+              **dict.fromkeys((".mp4", ".mov", ".avi", ".mkv", ".webm", ".3gp", ".m4v", ".mts"), tr("видео")),
               ".pdf": "PDF"}
-BROKEN = "повреден файл"
+BROKEN = tr("повреден файл")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS roots (
@@ -306,6 +308,7 @@ DEFAULT_SETTINGS = {
     "suggest_chance": "0.4",     # a tag that is less likely is not suggested for a document (suggest.py)
     "meaning_enabled": "1",      # search by meaning, when its models are on this computer
     "opus_enabled": "0",         # "Провери с Opus" sends a photo and its text out of this computer
+    "language": "bg",            # of the interface only: lang.py
     "texts_dir": "",             # folder of the .md text files; "" = texts/ next to the database
 }
 
@@ -330,6 +333,8 @@ def _check_setting(key: str, value: str) -> bool:
         return value in ("tags", "all")
     if key == "ocr_reader":
         return value in ("ppocr", "tesseract")
+    if key == "language":
+        return value in LANGUAGES
     if key == "texts_dir":
         return not value.strip() or Path(value.strip()).expanduser().is_absolute()
     return True
@@ -339,7 +344,7 @@ def set_settings(conn: sqlite3.Connection, values: dict) -> None:
     """Raises ValueError and keeps all old values when one of the new ones cannot be used."""
     for k, v in values.items():
         if k in DEFAULT_SETTINGS and not _check_setting(k, str(v)):
-            raise ValueError("Напишете целия път до папката за текстовете" if k == "texts_dir" else f"Невалидна стойност на настройката {k}")
+            raise ValueError(tr("Напишете целия път до папката за текстовете") if k == "texts_dir" else tr("Невалидна стойност на настройката {name}", name=k))
     with conn:
         for k, v in values.items():
             if k in DEFAULT_SETTINGS:
@@ -373,7 +378,7 @@ def vocab(conn: sqlite3.Connection) -> list[dict]:
 def set_vocab(conn: sqlite3.Connection, tag: str, prompt: str = "", enabled: bool = True) -> None:
     tag = normalize_tag(tag)
     if not tag:
-        raise ValueError("Празна дума")
+        raise ValueError(tr("Празна дума"))
     prompt = " ".join(prompt.split()) or f"снимка на {tag}"
     with conn:
         conn.execute("INSERT OR REPLACE INTO vocab(tag, prompt, enabled) VALUES (?, ?, ?)", (tag, prompt, int(enabled)))
@@ -562,7 +567,7 @@ def tag_photos(conn: sqlite3.Connection, name: str) -> list[dict]:
     """Every photo with this tag, in any folder, and why it has it. The suggestions come first."""
     return [{"id": r["id"], "name": r["name"], "path": r["path"], "width": r["width"], "height": r["height"],
              "rotation": r["rotation"], "v": int(r["mtime"]), "auto": r["source"] != "manual", "confirmed": r["was"] is not None,
-             "info": {"source": r["was"] or r["source"], "score": r["score"], "note": r["note"]}}
+             "info": {"source": r["was"] or r["source"], "score": r["score"], "note": stored(r["note"])}}
             for r in conn.execute(
         "SELECT i.id, i.name, i.path, i.width, i.height, i.rotation, i.mtime, it.source, it.score, it.note, it.was FROM image_tags it "
         "JOIN tags t ON t.id = it.tag_id JOIN images i ON i.id = it.image_id "
@@ -607,7 +612,7 @@ def tags_for(conn: sqlite3.Connection, image_ids: list[int]) -> dict[int, dict]:
         out[r[0]]["tags"].append(r[1])
         if r[2] != "manual":
             out[r[0]]["auto"].append(r[1])
-            out[r[0]]["info"][r[1]] = {"source": r[2], "score": r[3], "note": r[4], "sure": bool(r[6])}
+            out[r[0]]["info"][r[1]] = {"source": r[2], "score": r[3], "note": stored(r[4]), "sure": bool(r[6])}
         elif r[5]:
             out[r[0]]["confirmed"].append(r[1])
     return out
@@ -615,19 +620,20 @@ def tags_for(conn: sqlite3.Connection, image_ids: list[int]) -> dict[int, dict]:
 
 # ---------------------------------------------------------------- search
 
-FIELDS = ("таг", "папка", "година")
+FIELDS = {"таг": "таг", "папка": "папка", "година": "година", "tag": "таг", "folder": "папка", "year": "година"}  # both languages, always
 _TERM = re.compile(rf'(-?)(?:({"|".join(FIELDS)}):)?(?:"([^"]+)"|([^\s,]+))', re.I)
 
 
 def parse_query(q: str) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
     """Return (include, exclude), each a list of (field, term). The field is '' for a plain term.
-    Supports "quoted phrases", -negation and таг:, папка:, година: before a term."""
+    The fields are таг, папка and година, also when they were written as tag, folder and year.
+    Supports "quoted phrases", -negation and a field with a colon before a term."""
     include, exclude = [], []
     for m in _TERM.finditer(q):
         term = normalize_tag(m.group(3) or m.group(4) or "")
         if not term or term == "-":
             continue
-        (exclude if m.group(1) else include).append(((m.group(2) or "").lower(), term))
+        (exclude if m.group(1) else include).append((FIELDS.get((m.group(2) or "").lower(), ""), term))
     return include, exclude
 
 
@@ -688,7 +694,7 @@ def term_matches_tag(term: str, tag: str) -> bool:
 
 
 def split_query(q: str) -> tuple[str, str]:
-    """(what is described in plain words, the filters: phrases, -words and таг:, папка:, година:). The description is what
+    """(what is described in plain words, the filters: phrases, -words and таг:, папка:, година: or their English names). The description is what
     is left of the text as it was written, because in "3 268,00" the comma says something."""
     description, filters, end = "", [], 0
     for m in _TERM.finditer(q):
@@ -940,7 +946,7 @@ def is_under(path: str, root: str) -> bool:
 def add_root(conn: sqlite3.Connection, path: str) -> str:
     real = str(Path(path).expanduser().resolve())
     if not os.path.isdir(real):
-        raise ValueError(f"Папката не съществува: {real}")
+        raise ValueError(tr("Папката не съществува: {path}", path=real))
     with conn:
         conn.execute("INSERT OR IGNORE INTO roots(path) VALUES (?)", (real,))
     return real
@@ -1009,12 +1015,12 @@ class ScanStopped(Exception):
 def check_folder(path: str) -> None:
     """Raises ValueError, in words for the user, when the folder cannot be read."""
     if not os.path.isdir(path):
-        raise ValueError(f"Папката не съществува: {path}")
+        raise ValueError(tr("Папката не съществува: {path}", path=path))
     try:
         with os.scandir(path):
             pass
     except OSError:
-        raise ValueError(f"Няма достъп до папката: {path}") from None
+        raise ValueError(tr("Няма достъп до папката: {path}", path=path)) from None
 
 
 def _photo_files(root: str, skipped: dict[str, int] | None = None):

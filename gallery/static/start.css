@@ -1,7 +1,8 @@
 /* The start screen: which folders to open, how far it is, what went wrong.
    Variables and components come from ui.css; no colors are defined here. */
 body { display: flex; flex-direction: column; min-height: 100dvh; height: auto; }
-.bar { padding: var(--s3); min-height: calc(var(--h) + 2 * var(--s3)); }
+.bar { display: flex; align-items: center; padding: var(--s3); min-height: calc(var(--h) + 2 * var(--s3)); }
+.bar .segment { margin-left: auto; }
 body > footer { display: flex; justify-content: center; padding: var(--s4); }
 body > footer .btn { color: var(--muted); }
 .start { flex: 1; width: min(560px, 100%); margin: 0 auto; padding: 5dvh var(--s4) var(--s5); }

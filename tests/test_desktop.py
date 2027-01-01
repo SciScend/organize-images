@@ -14,7 +14,7 @@ from unittest import mock
 from PIL import Image
 
 from gallery import __main__ as program
-from gallery import desktop
+from gallery import db, desktop, lang
 
 
 class DesktopTest(unittest.TestCase):
@@ -98,6 +98,25 @@ class DesktopTest(unittest.TestCase):
         self.assertIn("Папката на програмата липсва: /няма/такава", r.stderr)
         log = self.home / ".local" / "state" / "organize-images" / "gallery.log"
         self.assertIn("Папката на програмата липсва", log.read_text("utf-8"))
+
+    def test_in_english(self):
+        self.run_main("--install")
+        self.data.mkdir()
+        conn = db.connect(self.data / "gallery.db")
+        self.addCleanup(conn.close)
+        entry = self.share / "applications" / "organize-images.desktop"
+        self.assertIn("Name=Галерия\n", entry.read_text("utf-8"))
+        db.set_settings(conn, {"language": "en"})
+        lang.write_file(self.data, "en")  # as the server does
+        self.launcher.write_text(self.launcher.read_text("utf-8").replace(f"ROOT={program.ROOT}\n", "ROOT=/no/such\n"), "utf-8")
+        r = self.launch()
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(r.stderr, "The folder of the program is missing: /no/such. If it is on another disk, connect it. "
+                                   "If you moved it, run there again: uv run gallery --install\n")
+        self.run_main("--install")
+        text = entry.read_text("utf-8")
+        self.assertIn("Name=Gallery\nGenericName=Photos and tags\nComment=Browse, tag and search photos\n", text)
+        self.assertIn("StartupWMClass=organize-images\n", text)
 
     def test_an_installed_copy_of_the_package_is_refused(self):
         with contextlib.redirect_stderr(io.StringIO()) as err:

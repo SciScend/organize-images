@@ -31,6 +31,7 @@ from pathlib import Path
 import numpy as np
 
 from . import ai, db, kinds, meaning, ocr, suggest
+from .lang import joined, said, tr
 
 BATCH = 4  # one photo takes as long as in a larger group, and a search waits less
 
@@ -299,7 +300,7 @@ def retag(conn, model=None, models=None) -> dict:
         with conn:
             conn.execute("INSERT OR REPLACE INTO settings(key, value) VALUES ('suggested_by', ?)", (by,))
     folders = folder_tags(conn) if settings["folder_enabled"] == "1" else {}
-    stats["folder"] = _replace(conn, "folder", {k: (None, "от името на папката") for k in folders})
+    stats["folder"] = _replace(conn, "folder", {k: (None, tr("от името на папката")) for k in folders})
     if model is not None:
         ids, X = load_embeddings(conn, model.name)
         if settings["by_kind_enabled"] == "1" and len(ids):
@@ -310,10 +311,10 @@ def retag(conn, model=None, models=None) -> dict:
         auto: Found = {}
         if settings["auto_enabled"] == "1":
             # SigLIP's probabilities are not calibrated, so no confidence is shown for them
-            auto = {k: (None, "разпознато от модела") for k in vocab_tags(conn, model, ids, X, settings)}
+            auto = {k: (None, tr("разпознато от модела")) for k in vocab_tags(conn, model, ids, X, settings)}
         if settings["learn_enabled"] == "1":
             for key, sim in learned_tags(conn, ids, X, settings).items():
-                auto[key] = (sim, "прилича на снимки, които сте тагнали така")
+                auto[key] = (sim, tr("прилича на снимки, които сте тагнали така"))
         # pages look alike, so how a document looks says nothing next to what is written in it
         stats["auto"] = _replace(conn, "auto", {k: v for k, v in auto.items() if k[0] not in read})
     return stats
@@ -382,7 +383,7 @@ class AutoTagger:
         self._interrupt.set()
         if not self._turn.acquire(timeout=wait):
             self.request(full=True)
-            raise ValueError("Снимките още се обработват. Опитайте пак след малко.")
+            raise ValueError(tr("Снимките още се обработват. Опитайте пак след малко."))
         try:
             yield
         finally:
@@ -398,10 +399,10 @@ class AutoTagger:
         def look():
             """The model of the images, which is downloaded the first time."""
             if not self.models.loaded("look"):
-                self._set(state="loading", done=0, total=0, message="Зареждане на модела...")
+                self._set(state="loading", done=0, total=0, message=tr("Зареждане на модела..."))
             return self.models.use("look", lambda size: self._set(
                 state="loading", done=size, total=DOWNLOAD_SIZE,
-                message="Изтегляне на модела за разпознаване. Става само веднъж, после не трябва интернет."))
+                message=tr("Изтегляне на модела за разпознаване. Става само веднъж, после не трябва интернет.")))
 
         stopped = self._interrupt.is_set
         give_way = lambda: self.models.give_way(stopped)
@@ -411,7 +412,7 @@ class AutoTagger:
             on = lambda: db.get_settings(conn)["meaning_enabled"] == "1"
             if not on() or not self.models.searches or self.models.broken("text") or not (waiting := len(meaning.pending(conn))):
                 return
-            self._set(state="indexing", done=0, total=waiting, message="Подготвяне на текстовете за търсене по смисъл...")
+            self._set(state="indexing", done=0, total=waiting, message=tr("Подготвяне на текстовете за търсене по смисъл..."))
             try:
                 with self.models.use("text") as reader:
                     meaning.usual(conn, reader)
@@ -439,7 +440,7 @@ class AutoTagger:
                     model = meaning.LookTexts(conn, self.model_name, look)  # the model itself is loaded only when it is needed
                     if full and (waiting := len(pending(conn, self.model_name, folder))):
                         with look() as eyes:
-                            self._set(state="embedding", done=0, total=waiting, message="Разпознаване на снимките…")
+                            self._set(state="embedding", done=0, total=waiting, message=tr("Разпознаване на снимките…"))
                             embed_pending(conn, eyes, lambda d, t: self._set(done=d, total=t), self._interrupt, folder, give_way)
                 if self._interrupt.is_set():
                     continue
@@ -451,7 +452,7 @@ class AutoTagger:
                 by = ocr.chosen(settings, self.models)
                 if by and ocr.pending(conn, settings, 1, folder, by):
                     # after embedding: only now it is known which new photos are documents
-                    self._set(state="ocr", done=0, total=ocr.count_pending(conn, settings, folder, by), message="Разпознаване на текста...")
+                    self._set(state="ocr", done=0, total=ocr.count_pending(conn, settings, folder, by), message=tr("Разпознаване на текста..."))
                     ocr.run_pending(conn, lambda d, t: self._set(done=d, total=t), self._interrupt, folder, self.models, give_way)
                     if self._interrupt.is_set():
                         continue
@@ -459,18 +460,18 @@ class AutoTagger:
                 prepare_texts(conn)
                 if self._interrupt.is_set():
                     continue
-                self._set(state="tagging", message="Поставяне на тагове…")
+                self._set(state="tagging", message=tr("Поставяне на тагове…"))
                 stats = retag(conn, model, self.models)
                 if model is None:
-                    self._set(state="disabled", message="Разпознаването на снимките е изключено")
+                    self._set(state="disabled", message=tr("Разпознаването на снимките е изключено"))
                 else:
-                    self._set(state="ready", message=f"Готово: {stats['auto']} автоматични тага"
-                              + (f", {stats['text']} по текста" if stats["text"] else "")
-                              + (f", {n} от прочетени документи" if (n := stats["file"]) else ""))
+                    self._set(state="ready", message=joined(", ", [tr("Готово: {n} автоматични тага", n=stats["auto"]),
+                                                                       *([tr("{n} по текста", n=stats["text"])] if stats["text"] else []),
+                                                                       *([tr("{n} от прочетени документи", n=stats["file"])] if stats["file"] else [])]))
             except NoModel as e:
-                self._set(state="error", message=str(e))
+                self._set(state="error", message=said(e))
             except Exception as e:  # keep the server alive; show the error in the UI
-                self._set(state="error", message=f"Грешка при автоматичното тагване: {e}")
+                self._set(state="error", message=tr("Грешка при автоматичното тагване: {why}", why=said(e)))
             finally:
                 conn.close()
                 self._working = False

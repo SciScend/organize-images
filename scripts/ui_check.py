@@ -12,9 +12,12 @@ state in six window sizes and both themes, and writes:
 - the problems, on the screen.
 
 The exit code is 0 when there is nothing to fix, 1 when there are two scroll bars inside or next to each
-other, a page that scrolls sideways, too little contrast, an error in the page, or a button that no
-scrolling can bring into the window, and 2 when a screen could not be reached.
+other, a page that scrolls sideways, too little contrast, an error in the page, a button that no
+scrolling can bring into the window, or a text in the other language, and 2 when a screen could not be reached.
 Clipped text, covered or small buttons and missing names are printed too, but do not change the code.
+
+--language en does the same with the interface in English (without it: in Bulgarian), and looks also for
+Bulgarian words on every screen that are not the user's: a text that is not translated is a problem to fix.
 
 Options for a part of it: --size 1440x900 --theme dark --screen viewer (part of a name; each may repeat).
 Without --size and --theme the dark theme is looked at in two of the sizes, and every kind of button also
@@ -31,6 +34,7 @@ import multiprocessing
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import time
@@ -40,10 +44,14 @@ from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+from gallery.lang import LANGUAGES, render, say, tr  # noqa: E402  (this needs nothing but Python)
+
 SIZES = ["1920x1080", "1440x900", "1280x720", "1024x768", "768x1024", "390x844"]
 NARROW = 900           # px: up to here the side is a drawer, so a screen is reached in another way (gallery.css)
 THEMES = ["light", "dark"]
 BOTH_AT = {"1440x900", "390x844"}  # a run of everything looks at the dark theme only here: the colors are the same in every size
+CYRILLIC = re.compile("[\u0400-\u04ff]")
 TEXT, EDGE = 4.5, 3.0  # the least contrast of texts and icons, and of field borders and focus (docs/ui-design.md)
 STATES_AT = "1440x900"  # here every kind of button is also measured under the pointer and with the focus
 TOUCHED = {"start-known", "start-choose-folder", "gallery", "search-groups", "search-no-models", "gallery-side", "view-review", "view-review-sure", "view-review-by-tag", "select-one", "tags", "tags-picked",
@@ -58,18 +66,18 @@ LONG_WORD = "електроразпределение-югоизток-факт�
 FOLDERS = ["Телефон Samsung/Camera", "Стар телефон/Camera", "Документи",
            "Вила", "Пътуване до Родопите, Пампорово и Смолянските езера с приятели, лято 2023"]
 
+GONE = "Външен диск"   # was there when the photos were read, and is not any more
+
 
 # ================================================================ sample data (in the environment of the project)
 
 def seed(work: Path) -> None:
     """Runs with the Python of the project, because it needs Pillow and the gallery itself."""
     import random
-    import sqlite3
     from datetime import datetime, timedelta
 
     from PIL import Image, ImageDraw, ImageFont
 
-    sys.path.insert(0, str(ROOT))
     import fake_models
     from gallery import autotag, db, meaning, ocr, server, verify
 
@@ -155,7 +163,7 @@ def seed(work: Path) -> None:
 
     data.mkdir()
     conn = db.connect(data / "gallery.db")
-    gone = photos / "Външен диск"
+    gone = photos / GONE
     gone.mkdir()
     scene(gone / "далеч.jpg", 1, (640, 480))
     for f in [*FOLDERS, "Архив 2015", "Сканирани", gone.name]:
@@ -189,13 +197,13 @@ def seed(work: Path) -> None:
 
     for i in rnd.sample(every, 90):
         for t in rnd.sample(names[:40], rnd.choice([1, 1, 2, 3])):
-            suggest(i, t, *rnd.choice([("auto", .93), ("auto", .52), ("folder",), ("auto", .71, "прилича на 5 ваши снимки с този таг")]))
+            suggest(i, t, *rnd.choice([("auto", .93), ("auto", .52), ("folder",), ("auto", .71, "прилича на снимки, които сте тагнали така")]))
     for k in range(1, 31):
-        suggest(ids[f"Фактура ток {k:02}.jpg"], "електроенергия", "text", .87, "в текста има: електроенергия, тарифа, фактура, нощна, дневна")
+        suggest(ids[f"Фактура ток {k:02}.jpg"], "електроенергия", "text", .87, "в текста има „електроенергия“, „тарифа“, „фактура“, „нощна“, „дневна“")
     for k, t in enumerate([*names[20:27], "протокол за огледа на имота преди покупка", "водоснабдяване-и-канализация-северозапад"]):
         suggest(rich, t, "auto", .95 - k * .06)
     suggest(ids["Договор наем Младост.jpg"], "договор за наем", "file", None, "от файла с текста")
-    suggest(ids["Договор наем Младост.jpg"], "младост", "text", .64, "в текста има: наемател, консумативи")
+    suggest(ids["Договор наем Младост.jpg"], "младост", "text", .64, "в текста има „наемател“, „консумативи“")
 
     with conn:
         docs = [i for name, i in ids.items() if name.startswith(("Фактура", "Договор", "Гаранция", "Проверка", "Протокол", LONG_WORD))]
@@ -242,7 +250,7 @@ def seed(work: Path) -> None:
 
 MEASURE = r"""
 (opt) => {
-  const vw = innerWidth, vh = innerHeight, out = { scroll: [], page: null, contrast: [], clipped: [], covered: [], unreachable: [], small: [], names: [], tiny: [] };
+  const vw = innerWidth, vh = innerHeight, out = { scroll: [], page: null, contrast: [], clipped: [], covered: [], unreachable: [], small: [], names: [], tiny: [], cyrillic: [], lang: document.documentElement.lang };
   const dialog = [...document.querySelectorAll('dialog[open]')].pop();
   const active = (e) => !e.closest('[inert]') && (!dialog || dialog.contains(e));
   const shown = (e) => e.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
@@ -365,6 +373,17 @@ MEASURE = r"""
   const seen = new Set();
   for (const l of lines(document.body)) if (l.ratio < l.need) { const k = l.el + l.kind + l.color; if (!seen.has(k)) { seen.add(k); out.contrast.push(l); } }
 
+  // ---- Bulgarian words in the English interface, also in what is hidden now; walk() leaves out those of the user
+  if (opt.language !== 'bg') {
+    const bulgarian = (e, text, how) => { if (/[\u0400-\u04ff]/.test(text || '')) out.cyrillic.push({ el: name(e), how, text: text.trim().replace(/\s+/g, ' ') }); };
+    bulgarian(document.body, document.title, 'title of the page');
+    for (const e of document.body.querySelectorAll('*:not(script, style)')) {
+      if (e.closest('[lang=bg], .vedit, .vtext, .found')) continue;  // the name of the language, and pieces of documents
+      for (const a of ['title', 'aria-label', 'aria-description', 'aria-valuetext', 'placeholder', 'alt']) bulgarian(e, e.getAttribute(a), a);
+      for (const n of e.childNodes) if (n.nodeType === 3) bulgarian(e, n.data, 'text');
+    }
+  }
+
   if (opt.colors) return out;  // the rest is the same in both themes
 
   // ---- buttons under the edge of the window, with nothing that scrolls to them
@@ -426,8 +445,9 @@ MEASURE = r"""
 class Walk:
     """A page, with the few moves that the screens are reached by."""
 
-    def __init__(self, page, url: str, work: Path):
-        self.p, self.url, self.work = page, url, work
+    def __init__(self, page, url: str, work: Path, language: str):
+        self.p, self.url, self.work, self.language = page, url, work, language
+        self.typed: list[str] = []  # what was searched for: the page repeats it
         self.photos = work / "Снимки"
 
     def go(self, path: str = "/", wait: str = "#grid .card, #empty:not([hidden])"):
@@ -439,14 +459,18 @@ class Walk:
         def answer(route):
             res = route.fetch()
             body = res.json()
-            route.fulfill(response=res, json=edit(body) or body)
+            route.fulfill(response=res, json=render(edit(body) or body, self.language))
         self.p.route(re.compile(re.escape(self.url + path) + r"(\?.*)?$"), answer)
 
     def say(self, path: str, status: int, body: dict):
-        self.p.route(re.compile(re.escape(self.url + path) + r"(\?.*)?$"), lambda r: r.fulfill(status=status, json=body))
+        self.p.route(re.compile(re.escape(self.url + path) + r"(\?.*)?$"), lambda r: r.fulfill(status=status, json=render(body, self.language)))
 
     def hold(self, path: str):
         self.p.route(re.compile(re.escape(self.url + path)), lambda r: None)
+
+    def has(self, what: str, text: str) -> str:
+        """For wait_for_function: this element says this text of texts.py."""
+        return f"document.querySelector({what!r}).textContent.includes({json.dumps(say(tr(text), self.language))})"
 
     def click(self, what: str, **kw):
         self.p.locator(what).first.click(**kw)
@@ -468,10 +492,11 @@ class Walk:
         self.p.wait_for_selector("#grid .card, #empty:not([hidden])")
 
     def search(self, words: str):
+        self.typed += [words, *words.split()]
         with self.p.expect_response(re.compile("/api/images")):
             self.p.fill("#q", words)
             self.p.press("#q", "Enter")
-        self.p.wait_for_function("""() => !document.querySelector('#grid').inert && !document.querySelector('#count').textContent.includes('Още се търси')
+        self.p.wait_for_function(f"""() => !document.querySelector('#grid').inert && !{self.has("#count", "Още се търси по смисъл")}
             && document.querySelector('#grid .card, #empty:not([hidden])')""")
 
     def photo(self, words: str):
@@ -552,7 +577,7 @@ def start_opening(w):
 
 @screen()
 def start_error(w):
-    w.say("/api/open", 200, {"state": "error", "paths": ["/a"], "name": "Camera", "message": f"В тази папка няма снимки: {w.photos}/{FOLDERS[4]}"})
+    w.say("/api/open", 200, {"state": "error", "paths": ["/a"], "name": "Camera", "message": tr("В тази папка няма снимки: {path}", path=f"{w.photos}/{FOLDERS[4]}")})
     w.start()
 
 
@@ -565,7 +590,7 @@ def start_no_server(w):
 @screen()
 def start_choose_folder(w):
     w.start()
-    w.click("text=Добави друга папка")
+    w.click(f"text={say(tr('Добави друга папка'), w.language)}")
     w.p.fill(".picker .path input", str(w.work / "home"))
     w.click(".picker .path .btn")
     w.p.wait_for_function("() => document.querySelectorAll('.picker .list button').length > 40")
@@ -574,9 +599,10 @@ def start_choose_folder(w):
 @screen()
 def start_choose_wrong(w):
     w.start()
-    w.click("text=Добави друга папка")
+    w.click(f"text={say(tr('Добави друга папка'), w.language)}")
     w.p.wait_for_selector(".picker .list button")
     w.p.fill(".picker .path input", "/няма/такава/папка")
+    w.typed += ["/няма/такава/папка"]
     w.click(".picker .path .btn")
     w.p.wait_for_selector(".picker .info.bad")
 
@@ -616,7 +642,7 @@ def gallery_loading(w):
 
 @screen()
 def gallery_error(w):
-    w.say("/api/images", 500, {"error": "Нещо се обърка в програмата. Подробностите са в дневника."})
+    w.say("/api/images", 500, {"error": tr("Нещо се обърка в програмата. Подробностите са в дневника.")})
     w.go()
 
 
@@ -649,6 +675,7 @@ def gallery_two_tags(w):
 
 # ---- search
 
+NO_DOWNLOAD = "{name} не може да се изтегли. Нужни са интернет и място на диска. ({why})"
 NONE_YET = [{"key": k, "name": n, "size": s, "state": "missing", "message": ""} for k, n, s in
             (("text", "bge-m3", 585539515), ("english", "opus-mt-bg-en", 309681498), ("look", "SigLIP 2", 1500000000))]
 
@@ -701,6 +728,7 @@ def search_not_sure(w):
 def search_mistake(w):
     w.go()
     w.search("гаранцеонна карта за боилер")
+    w.typed += ["гаранционна"]  # what is found instead
     w.p.wait_for_selector("#searchNotes .note")
 
 
@@ -710,7 +738,7 @@ def search_loading(w):
     w.say("/api/search/ready", 200, {"without": "loading"})
     w.go()
     w.p.fill("#q", "фактура за ток")
-    w.p.wait_for_function("() => document.querySelector('#count').textContent.includes('Още се търси')")
+    w.p.wait_for_function(f"() => {w.has('#count', 'Още се търси по смисъл')}")
 
 
 @screen()
@@ -739,7 +767,7 @@ def search_download(w):
 
 @screen()
 def search_model_error(w):
-    models(w, [{**NONE_YET[0], "state": "error", "message": "bge-m3 не може да се изтегли. Нужни са интернет и място на диска. (LocalEntryNotFoundError)"}, *NONE_YET[1:]])
+    models(w, [{**NONE_YET[0], "state": "error", "message": tr(NO_DOWNLOAD, name="bge-m3", why="LocalEntryNotFoundError")}, *NONE_YET[1:]])
     w.go()
     w.search("фактура за ток")
     w.p.wait_for_selector("#searchNotes .note.warn")
@@ -786,8 +814,8 @@ def gallery_no_photos(w):
 @screen()
 def gallery_notices(w):
     w.change("/api/start", lambda d: d.update(
-        absent=[{"path": str(w.photos / "Външен диск"), "message": f"Папката я няма: {w.photos}/Външен диск"}],
-        backup_error="Резервното копие на таговете не можа да се направи: No space left on device (/home/data/backups)."))
+        absent=[{"path": str(w.photos / GONE), "message": tr("Папката не съществува: {path}", path=w.photos / GONE)}],
+        backup_error=tr("Резервното копие на таговете не можа да се направи: {why}", why="No space left on device (/home/data/backups).")))
     w.change("/api/auto", lambda d: d.update(kind_dropped=1234))
     w.go()
     w.p.wait_for_selector("#kindNotice:not([hidden])")
@@ -795,7 +823,7 @@ def gallery_notices(w):
 
 @screen()
 def gallery_tagging(w):
-    w.change("/api/auto", lambda d: d.update(status={"state": "embedding", "done": 1234, "total": 10200, "message": "Работи"}))
+    w.change("/api/auto", lambda d: d.update(status={"state": "embedding", "done": 1234, "total": 10200, "message": tr("Разпознаване на снимките…")}))
     w.go()
     w.p.wait_for_selector("#autoBar:not([hidden])", state="attached")
     w.side()
@@ -803,7 +831,7 @@ def gallery_tagging(w):
 
 @screen()
 def gallery_tagging_error(w):
-    w.change("/api/auto", lambda d: d.update(status={"state": "error", "done": 0, "total": 0, "message": "Моделът не може да се изтегли. Проверете връзката с интернет."}))
+    w.change("/api/auto", lambda d: d.update(status={"state": "error", "done": 0, "total": 0, "message": tr("Моделът за разпознаване не може да се изтегли. Нужни са интернет и около 1,5 GB място. После опитайте отново.")}))
     w.go()
     w.p.wait_for_selector("#autoStatus.err", state="attached")
     w.side()
@@ -900,7 +928,7 @@ def view_review_error(w):
     w.go()
     w.view("review")
     w.p.wait_for_selector("#startReview:not([hidden])")
-    w.say("/api/images", 500, {"error": "Нещо се обърка в програмата. Подробностите са в дневника."})
+    w.say("/api/images", 500, {"error": tr("Нещо се обърка в програмата. Подробностите са в дневника.")})
     w.search("Етикети")
     w.p.wait_for_selector("#startReview", state="hidden")
     w.p.wait_for_selector("#selAll:disabled")
@@ -910,7 +938,7 @@ def view_review_error(w):
 def view_review_by_tag_error(w):
     """The answers in the bar are for the photos on the screen, not for the ones before them."""
     view_review_by_tag(w)
-    w.say("/api/images", 500, {"error": "Нещо се обърка в програмата. Подробностите са в дневника."})
+    w.say("/api/images", 500, {"error": tr("Нещо се обърка в програмата. Подробностите са в дневника.")})
     w.p.select_option("#byTag", index=2)
     w.p.wait_for_selector("#empty:not([hidden])")
     w.p.wait_for_selector("#decide", state="hidden")
@@ -1133,7 +1161,7 @@ def viewer_copy(w):
     w.go()
     w.photo("Договор Младост")
     w.click("#vCopiesList button")
-    w.p.wait_for_function("() => document.querySelector('#vPos').textContent.includes('извън')")
+    w.p.wait_for_function(f"() => {w.has('#vPos', 'извън списъка')}")
 
 
 @screen()
@@ -1218,7 +1246,7 @@ def text_to_check(w):
 def text_checked_by_opus(w):
     w.change("/api/text/*", lambda d: d)
     w.p.route(re.compile(r"/api/text/\d+$"), lambda r: r.fulfill(json={**r.fetch().json(), "verify": {
-        "state": "error", "message": "Opus не можа да провери текста: лимитът е достигнат. Опитайте по-късно.", "finished": time.time()}}))
+        "state": "error", "message": say(tr("Claude върна грешка: {why}", why="You have reached the limit"), w.language), "finished": time.time()}}))
     w.go()
     w.text("Проверка текст")
 
@@ -1261,6 +1289,14 @@ def settings_leave(w):
 
 
 @screen()
+def settings_language(w):
+    """Another language loads the page again, so it asks about what is not saved."""
+    settings_changed(w)
+    w.click("#language [aria-pressed=false]")
+    w.p.wait_for_selector("dialog.dialog:not(.settings)[open]")
+
+
+@screen()
 def settings_vocabulary(w):
     w.go()
     w.setting("vocab")
@@ -1288,7 +1324,7 @@ def settings_text_download(w):
 @screen()
 def settings_text_no_reader(w):
     w.change("/api/auto", lambda d: d.update(ocr={**d["ocr"], "available": False, "reader": "", "tesseract": False,
-        "message": "Tesseract не е инсталиран. Инсталирайте го с: sudo apt install tesseract-ocr tesseract-ocr-bul"}))
+        "message": tr("Tesseract не е инсталиран. Инсталирайте го с: sudo apt install tesseract-ocr tesseract-ocr-bul")}))
     w.go()
     w.setting("text")
 
@@ -1301,7 +1337,7 @@ def settings_search(w):
 
 @screen()
 def settings_search_missing(w):
-    w.change("/api/auto", lambda d: d.update(models=[*NONE_YET[:2], {**NONE_YET[2], "state": "error", "message": "SigLIP 2 не може да се изтегли. Нужни са интернет и място на диска. (OSError)"}],
+    w.change("/api/auto", lambda d: d.update(models=[*NONE_YET[:2], {**NONE_YET[2], "state": "error", "message": tr(NO_DOWNLOAD, name="SigLIP 2", why="OSError")}],
                                              settings={**d["settings"], "ocr_enabled": "0"}, search={**d["search"], "texts": {"done": 12, "total": 1490}}))
     w.go()
     w.setting("search")
@@ -1375,7 +1411,6 @@ def start_server(work: Path, name: str, port: int):
 
 def serve(args: list[str]) -> int:
     """The gallery itself, but with the stand-ins for the models. Runs with the Python of the project."""
-    sys.path.insert(0, str(ROOT))
     import fake_models
     from gallery import models, session
     from gallery.__main__ import main
@@ -1401,6 +1436,22 @@ def open_folders(url: str, work: Path) -> None:
         time.sleep(.05)
 
 
+def of_the_user(work: Path) -> set[str]:
+    """Everything Bulgarian in the sample data: it stays Bulgarian in the English interface."""
+    with sqlite3.connect(f"file:{work / 'data' / 'gallery.db'}?mode=ro", uri=True) as conn:
+        found = {text for select in ("SELECT name FROM tags", "SELECT tag FROM vocab", "SELECT prompt FROM vocab", "SELECT words FROM text_rules", "SELECT tag FROM text_rules",
+                                     "SELECT value FROM settings", "SELECT name FROM images", "SELECT path FROM roots", "SELECT text FROM ocr") for text, in conn.execute(select) if text}
+        found |= {word for note, in conn.execute("SELECT note FROM image_tags WHERE note IS NOT NULL") for word in re.findall("„([^“]*)“", note)}
+    found |= {line.strip() for text in found for line in text.splitlines()} | {f.stem for f in work.rglob("*")} | {GONE} | {part for f in FOLDERS for part in (f, f.split("/")[0])}
+    return {text for text in found if CYRILLIC.search(text)}
+
+
+def not_of_the_user(text: str, known: set[str]) -> bool:
+    for theirs in sorted(known, key=len, reverse=True):
+        text = text.replace(theirs, " ")
+    return bool(CYRILLIC.search(text))
+
+
 def walk(job: dict) -> list[dict]:
     """A part of the screens, in its own browser and with its own copy of the program and the data.
     Each screen is reached once, and then the window gets every size of the job."""
@@ -1412,6 +1463,8 @@ def walk(job: dict) -> list[dict]:
     results = []
     try:
         open_folders(url, work)
+        ask(url + "/api/settings", {"language": job["language"]})
+        known = of_the_user(work)
         with sync_playwright() as pw:
             browser = pw.chromium.launch(channel="chrome", args=["--disable-gpu"], ignore_default_args=["--hide-scrollbars"])
             context = browser.new_context(viewport=sizes[0], locale="bg-BG", reduced_motion="reduce", has_touch=job["touch"], is_mobile=job["touch"])
@@ -1422,7 +1475,7 @@ def walk(job: dict) -> list[dict]:
             errors: list[str] = []
             page.on("pageerror", lambda e: errors.append(str(e)))
             looks: set = set()
-            opt = {"text": TEXT, "edge": EDGE, "beside": BESIDE, "under": UNDER, "least": 36 if job["touch"] else 24}
+            opt = {"text": TEXT, "edge": EDGE, "beside": BESIDE, "under": UNDER, "least": 36 if job["touch"] else 24, "language": job["language"]}
             for name, reach, settle in job["part"]:
                 errors.clear()
                 at, began = job["sizes"][0], time.time()
@@ -1431,7 +1484,8 @@ def walk(job: dict) -> list[dict]:
                     page.emulate_media(color_scheme=job["themes"][at][0])
                     page.set_viewport_size(sizes[0])
                     page.mouse.move(0, 0)
-                    SCREENS[reach][1](Walk(page, url, work))
+                    walker = Walk(page, url, work, job["language"])
+                    SCREENS[reach][1](walker)
                     for at, size in zip(job["sizes"], sizes):
                         got = {"screen": name, "size": at + ("-touch" if job["touch"] else ""), "themes": {}, "states": [], "failed": None}
                         page.set_viewport_size(size)
@@ -1444,6 +1498,7 @@ def walk(job: dict) -> list[dict]:
                                 page.mouse.move(0, 0)
                             page.screenshot(path=shots / f"{name}-{got['size']}-{theme}.jpg", type="jpeg", quality=88)
                             got["themes"][theme] = page.evaluate(MEASURE, {**opt, "colors": theme != job["themes"][at][0]})
+                            got["themes"][theme]["cyrillic"] = [c for c in got["themes"][theme]["cyrillic"] if not_of_the_user(c["text"], known | {*walker.typed})]
                         if at == job["states"]:  # the last size, because this moves the focus
                             for theme in job["themes"][at]:
                                 page.emulate_media(color_scheme=theme)
@@ -1488,7 +1543,7 @@ def states(page, opt: dict, theme: str, looks: set) -> list[dict]:
 
 # ================================================================ what was found
 
-def report(results: list[dict]) -> int:
+def report(results: list[dict], language: str) -> int:
     found: dict[str, dict[str, list[str]]] = {}
 
     def add(kind: str, what: str, where: str):
@@ -1501,6 +1556,10 @@ def report(results: list[dict]) -> int:
         for e in r["errors"]:
             add("ERRORS IN THE PAGE", e, f"{r['screen']} {r['size']}")
         for theme, m in r["themes"].items():
+            for c in m["cyrillic"]:
+                add("NOT TRANSLATED", f"{c['how']}  {c['el']}  {c['text'][:120]}", f"{r['screen']} {r['size']}")
+            if m["lang"] != language:
+                add("LANGUAGE OF THE PAGE", m["lang"], f"{r['screen']} {r['size']}")
             at, wide = f"{r['screen']} {r['size']}", f"{r['screen']} {r['size']} {theme}"
             for p in m["pairs"]:
                 add("SCROLL BARS", f"{p['a']}  {'contains' if p['how'] == 'inside' else 'is beside' if p['how'] == 'beside' else 'is above'}  {p['b']}", at)
@@ -1553,6 +1612,7 @@ def main() -> int:
     p.add_argument("--size", action="append", choices=SIZES, help="only this window size")
     p.add_argument("--theme", action="append", choices=THEMES, help="only this theme")
     p.add_argument("--screen", action="append", help="only screens with this in the name")
+    p.add_argument("--language", choices=LANGUAGES, default="bg", help="the language of the interface")
     p.add_argument("--quick", action="store_true", help="only 1440x900 in both themes and 390x844, for the time you work on something")
     p.add_argument("--port", type=int, default=8790)
     p.add_argument("--jobs", type=int, default=max(1, min(5, (os.cpu_count() or 4) // 2)), help="browsers at the same time")
@@ -1589,7 +1649,7 @@ def main() -> int:
         themes = {s: THEMES if s in BOTH_AT else THEMES[:1] for s in SIZES}
     wide, narrow = [s for s in sizes if int(s.split("x")[0]) > NARROW], [s for s in sizes if int(s.split("x")[0]) <= NARROW]
     wide.sort(key=lambda s: s == STATES_AT)
-    base = {"work": str(work), "out": str(out), "themes": themes, "touch": False, "states": STATES_AT if everything else None}
+    base = {"work": str(work), "out": str(out), "themes": themes, "touch": False, "language": args.language, "states": STATES_AT if everything else None}
     plans = [({"sizes": wide}, screens, 4), ({"sizes": narrow}, screens, 2)]
     if everything:  # the narrow windows also under a finger
         plans.append(({"sizes": narrow, "touch": True, "themes": {s: THEMES[:1] for s in SIZES}}, [x for x in screens if x[0] in TOUCHED], 1))
@@ -1600,7 +1660,7 @@ def main() -> int:
     with ProcessPoolExecutor(args.jobs, mp_context=multiprocessing.get_context("spawn")) as pool:
         results = [r for part in pool.map(walk, jobs) for r in part]
     (out / "report.json").write_text(json.dumps(results, ensure_ascii=False, indent=1), "utf-8")
-    code = report(results)
+    code = report(results, args.language)
     print(f"Pictures: {out / 'shots'}\nEverything measured: {out / 'report.json'}\nTime: {time.time() - began:.0f} s")
     return code
 

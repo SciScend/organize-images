@@ -33,6 +33,7 @@ from pathlib import Path
 from PIL import Image, ImageOps, UnidentifiedImageError
 
 from . import db, reader
+from .lang import tr
 
 LANGS = "bul+eng"
 MAX_SIDE = 2000   # longer side in pixels; ~1 s per photo, larger is 3x slower for little gain
@@ -49,13 +50,13 @@ _TOKEN = re.compile(r"[^\W\d_]{3,}")  # words of 3+ letters; numbers and OCR cru
 def available() -> tuple[bool, str]:
     exe = shutil.which("tesseract")
     if not exe:
-        return False, "Tesseract не е инсталиран. Инсталирайте го с: sudo apt install tesseract-ocr tesseract-ocr-bul"
+        return False, tr("Tesseract не е инсталиран. Инсталирайте го с: sudo apt install tesseract-ocr tesseract-ocr-bul")
     try:
         langs = subprocess.run([exe, "--list-langs"], capture_output=True, text=True, timeout=20).stdout.split()
     except (OSError, subprocess.SubprocessError) as e:
-        return False, f"Tesseract не работи: {e}"
+        return False, tr("Tesseract не работи: {why}", why=e)
     if "bul" not in langs:
-        return False, "Tesseract няма български език. Инсталирайте го с: sudo apt install tesseract-ocr-bul"
+        return False, tr("Tesseract няма български език. Инсталирайте го с: sudo apt install tesseract-ocr-bul")
     return True, ""
 
 
@@ -261,7 +262,7 @@ def save_text(conn: sqlite3.Connection, image_id: int, text: str, reviewed: bool
     """Write the corrected text of a photo to its .md file and use it from now on."""
     img = db.get_image(conn, image_id)
     if img is None:
-        raise ValueError("Няма такава снимка")
+        raise ValueError(tr("Няма такава снимка"))
     f = text_file(texts_root(conn), img["path"])
     now = datetime.now().isoformat(timespec="seconds")
     values = {"edited": "true", "edited_at": now}
@@ -428,7 +429,7 @@ def file_tags(conn: sqlite3.Connection) -> dict[tuple[int, str], tuple[None, str
     ):
         for tag in db.split_tags(tags):
             if tag := alias.get(tag, tag):
-                out[(image_id, tag)] = (None, f"по текста, избран от {by}" if by else "от файла с текста")
+                out[(image_id, tag)] = (None, tr("по текста, избран от {by}", by=by) if by else tr("от файла с текста"))
     return out
 
 
@@ -463,9 +464,9 @@ def set_rule(conn: sqlite3.Connection, words: str, tag: str, rule_id: int | None
     words = ", ".join(w.strip() for w in re.split(r"[,;\n]+", words) if w.strip())
     tag = db.normalize_tag(tag)
     if not words:
-        raise ValueError("Въведете дума, която да се търси в текста")
+        raise ValueError(tr("Въведете дума, която да се търси в текста"))
     if not tag:
-        raise ValueError("Въведете таг")
+        raise ValueError(tr("Въведете таг"))
     with conn:
         if rule_id:
             conn.execute("UPDATE text_rules SET words = ?, tag = ? WHERE id = ?", (words, tag, int(rule_id)))
@@ -488,7 +489,7 @@ def text_tags(conn: sqlite3.Connection) -> dict[tuple[int, str], tuple[None, str
     ):
         for p, tag in compiled:
             if m := p.search(norm):
-                out[(image_id, tag)] = (None, f"в текста има „{m.group(0)}“")
+                out[(image_id, tag)] = (None, tr("в текста има {words}", words=f"„{m.group(0)}“"))
     return out
 
 
@@ -580,5 +581,5 @@ def learned_text_tags(conn: sqlite3.Connection, settings: dict | None = None) ->
             if conf >= threshold:
                 shared = sorted(v, key=lambda t: -v[t] * centroid.get(t, 0.0))[:4]
                 words = ", ".join(surface[t] for t in shared if centroid.get(t))
-                out[(ids[k], tag)] = (round(conf, 3), f"текстът прилича на примерите ви, общи думи: {words}")
+                out[(ids[k], tag)] = (round(conf, 3), tr("текстът прилича на примерите ви, общи думи: {words}", words=words))
     return out

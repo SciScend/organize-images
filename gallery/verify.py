@@ -18,6 +18,7 @@ from pathlib import Path
 from PIL import Image, ImageOps
 
 from . import db, ocr
+from .lang import Text, tr
 
 MODEL = "claude-opus-5-6"  # pinned: the label written in the checked texts comes from it
 TIMEOUT = 15 * 60
@@ -54,7 +55,7 @@ def label(model: str) -> str:
 
 def available() -> tuple[bool, str]:
     if not shutil.which("claude"):
-        return False, "Claude Code не е инсталиран (няма команда claude)."
+        return False, tr("Claude Code не е инсталиран (няма команда claude).")
     return True, ""
 
 
@@ -78,12 +79,12 @@ def put_back(conn, image_id: int, db_path: Path) -> None:
     """Swap the text with the one from before the check. Doing it again swaps them back."""
     img = db.get_image(conn, image_id)
     if img is None:
-        raise ValueError("Няма такава снимка")
+        raise ValueError(tr("Няма такава снимка"))
     old, md = previous_file(db_path, img["path"]), ocr.text_file(ocr.texts_root(conn), img["path"])
     if not old.is_file() or not md.is_file():
-        raise ValueError("Няма запазен предишен текст")
+        raise ValueError(tr("Няма запазен предишен текст"))
     if (status(image_id) or {}).get("state") == "running":
-        raise ValueError("Изчакайте да свърши проверката с Opus")
+        raise ValueError(tr("Изчакайте да свърши проверката с Opus"))
     before, now = old.read_bytes(), md.read_bytes()
     front = ocr.parse_md(now.decode("utf-8"))[0]
     if front.get("tags_by"):  # the tags are not a part of the text, and stay when it goes back
@@ -120,14 +121,14 @@ def start(conn, image_id: int, db_path: Path) -> dict:
         raise ValueError(why)
     img = db.get_image(conn, image_id)
     if img is None:
-        raise ValueError("Няма такава снимка")
+        raise ValueError(tr("Няма такава снимка"))
     md = ocr.text_file(ocr.texts_root(conn), img["path"])
     if not md.is_file():
-        raise ValueError("Първо запазете текста")
+        raise ValueError(tr("Първо запазете текста"))
     with _lock:
         if (_jobs.get(image_id) or {}).get("state") == "running":
             return dict(_jobs[image_id])
-        _jobs[image_id] = {"state": "running", "started": time.time(), "message": "Opus проверява текста…"}
+        _jobs[image_id] = {"state": "running", "started": time.time(), "message": tr("Opus проверява текста…")}
     work = Path(db_path).parent / "ocr-work" / "img"
     args = (img["path"], img["rotation"], md, work, image_id, db_path)
     threading.Thread(target=_run, args=args, daemon=True).start()
@@ -153,12 +154,12 @@ def _run(src: str, rotation: int, md: Path, work: Path, image_id: int, db_path: 
             input=prompt, capture_output=True, text=True, timeout=TIMEOUT, cwd=str(md.parent),
         )
     except subprocess.TimeoutExpired:
-        return done("error", "Проверката отне твърде дълго и беше спряна.")
+        return done("error", tr("Проверката отне твърде дълго и беше спряна."))
     except (OSError, ValueError, Image.DecompressionBombError) as e:
-        return done("error", f"Проверката не можа да започне: {e}")
+        return done("error", tr("Проверката не можа да започне: {why}", why=e))
     if r.returncode != 0:
-        tail = (r.stderr or r.stdout).strip().splitlines()[-1:] or ["неизвестна грешка"]
-        return done("error", f"Claude върна грешка: {tail[0][:300]}")
+        tail = (r.stderr or r.stdout).strip().splitlines()[-1:] or [tr("неизвестна грешка")]
+        return done("error", tr("Claude върна грешка: {why}", why=tail[0] if isinstance(tail[0], Text) else tail[0][:300]))
     conn = db.connect(db_path)
     try:
         img = db.get_image(conn, image_id)
@@ -168,4 +169,4 @@ def _run(src: str, rotation: int, md: Path, work: Path, image_id: int, db_path: 
         conn.close()
     changed = md.is_file() and md.stat().st_mtime != before
     answer = r.stdout.strip().splitlines()[-1:] or [""]
-    done("done", f"Opus провери текста. Поправки: {answer[0][:80]}" if changed else "Opus провери текста и не промени нищо.")
+    done("done", tr("Opus провери текста. Поправки: {answer}", answer=answer[0][:80]) if changed else tr("Opus провери текста и не промени нищо."))

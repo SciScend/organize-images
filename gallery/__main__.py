@@ -21,6 +21,7 @@ import urllib.request
 from pathlib import Path
 
 from . import window
+from .lang import chosen, joined, said, tr
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -55,6 +56,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--install", action="store_true", help="добави галерията в менюто и командата gallery")
     p.add_argument("--uninstall", action="store_true", help="махни ги. Снимките и таговете остават")
     args = p.parse_args(argv)
+    window.language = lambda: chosen(args.data / "gallery.db")
 
     if args.install or args.uninstall:
         from . import desktop
@@ -68,22 +70,22 @@ def main(argv: list[str] | None = None) -> int:
         return 130
     except Exception as e:
         window.log(traceback.format_exc())
-        return _fail(f"Галерията не можа да се стартира: {_reason(e)}", args)
+        return _fail(tr("Галерията не можа да се стартира: {why}", why=_reason(e)), args)
 
 
 def _reason(e: Exception) -> str:
     if isinstance(e, ImportError):
-        return f"липсва част от програмата ({e.name})."
+        return tr("липсва част от програмата ({name}).", name=e.name)
     if isinstance(e, OSError) and e.filename:
         return f"{e.strerror} ({e.filename})."
-    return f"{e}."
+    return joined("", [said(e), "."])
 
 
 def _fail(text: str, args) -> int:
     window.log(text)
     print(text, file=sys.stderr)
     if not args.no_browser:
-        window.show_error(f"{text}\n\nПодробности: {window.log_path()}")
+        window.show_error(joined("\n\n", [text, tr("Подробности: {path}", path=window.log_path())]))
     return 1
 
 
@@ -133,7 +135,7 @@ def _run(args) -> int:
                 return _hand_over(url, folders, args)
             print(f"Порт {port} е зает от друга програма, опитвам {port + 1}...", flush=True)
     if httpd is None:
-        return _fail(f"Няма свободен порт между {args.port} и {port}. Задайте друг с --port.", args)
+        return _fail(tr("Няма свободен порт между {first} и {last}. Задайте друг с --port.", first=args.port, last=port), args)
 
     url = f"http://{args.host}:{httpd.server_address[1]}/"
     url_file.write_text(url, "utf-8")
@@ -181,7 +183,7 @@ def _safety_copy(conn, db_path: Path) -> str:
         return ""
     except (OSError, sqlite3.Error) as e:
         window.log(traceback.format_exc())
-        text = f"Резервното копие на таговете не можа да се направи: {_reason(e)}"
+        text = tr("Резервното копие на таговете не можа да се направи: {why}", why=_reason(e))
         print(text, file=sys.stderr)
         return text
 
@@ -193,7 +195,7 @@ def _show(url: str, session, args) -> None:
             return _no_window(url, session, args)
         session.watch(
             session.stop,
-            on_busy=lambda: window.notify("Снимките още се обработват. Програмата ще спре сама, когато свърши."),
+            on_busy=lambda: window.notify(tr("Снимките още се обработват. Програмата ще спре сама, когато свърши.")),
             on_no_window=lambda: _no_window(url, session, args),
         )
     except Exception:
@@ -206,7 +208,7 @@ def _no_window(url: str, session, args) -> None:
     if sys.stdout is not None and sys.stdout.isatty() or not window.has_display():
         print(text, file=sys.stderr, flush=True)  # someone is there, or the browser is on another computer
         return
-    _fail("Прозорецът на галерията не се отвори. Нужен е браузър, например Chrome, Brave или Firefox.", args)
+    _fail(tr("Прозорецът на галерията не се отвори. Нужен е браузър, например Chrome, Brave или Firefox."), args)
     session.stop()
 
 
@@ -244,7 +246,7 @@ def _hand_over(url: str, folders: list[str], args) -> int:
         window_url = url + ("start#opening" if folders else "")
         if not window.open_window(window_url, args.data.resolve() / "window"):
             if window.has_display():
-                return _fail(f"Прозорецът на галерията не се отвори. Отворете {window_url} в браузър.", args)
+                return _fail(tr("Прозорецът на галерията не се отвори. Отворете {url} в браузър.", url=window_url), args)
             print(f"Отворете {window_url} в браузър.")
     return 0
 

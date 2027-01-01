@@ -12,7 +12,12 @@
 > documents are told apart and follow different tagging rules. Automatic
 > tags are only suggestions until you confirm them. Python standard-library web
 > server, SQLite, plain HTML, CSS and JavaScript with no external libraries, CPU-only PyTorch.
-> Nothing leaves the machine. UI and docs are in Bulgarian. MIT licensed.
+> Nothing leaves the machine. MIT licensed.
+>
+> The interface is in Bulgarian and in English. It starts in Bulgarian: to change it, press
+> "English" at the top right of the start screen, or at the top of the settings window (the
+> gear, "Настройки"). The choice is remembered. `tag:`, `folder:` and `year:` work in the
+> search next to the Bulgarian words. The docs and the terminal messages are in Bulgarian.
 
 Проста локална галерия за снимки. Снимките се тагват и се намират по описание с ваши думи, по
 таговете, по текста в тях и по пътя до файла. Например "договорът за наема" намира документа, а "залез над езеро"
@@ -76,6 +81,14 @@ uv run gallery --uninstall           # маха ги; снимките, таго
 - **Друг избор.** "Смени папката" в страничната лента отваря същия екран.
 - **Премахване от списъка.** Кръстчето до папката. Файловете не се изтриват, а
   таговете се връщат, ако отворите папката пак.
+
+### Език
+
+Интерфейсът е на български или на английски. Сменя се с "Български" и "English" горе вдясно на началния екран или
+горе в "Настройки". Важи веднага, помни се и след ново пускане. Ако има незапазени настройки, програмата първо пита.
+Таговете, папките, речникът и текстовете са ваши и не се превеждат. Съобщенията в терминала са само на български.
+
+Името в менюто се пише на избрания език при `gallery --install`. Ако после смените езика, пуснете командата още веднъж.
 
 ### Затваряне
 
@@ -382,6 +395,8 @@ PP-OCR прочита повече думи: 59% срещу 35% на 46 проб
 | `папка:вила`    | само в имената на папките                       |
 | `година:2023`   | по датата на снимката                           |
 
+`tag:`, `folder:` и `year:` значат същото, на който и език да е интерфейсът.
+
 Първите три реда са за "Точни думи"; "По смисъл" ги приема като описание, но намира същите снимки и други, близки до тях.
 Малки и главни букви нямат значение. При "Точни думи" се търси от началото на думата: "ток" намира
 "токът", но не и "поток". Само дълга дума се намира и вътре в друга: "снабдяване" в
@@ -429,6 +444,12 @@ PP-OCR прочита повече думи: 59% срещу 35% на 46 проб
 
 ```bash
 uv run python -m unittest discover -s tests
+```
+
+Проверка на всички екрани в Chrome, с измислени снимки (`--language en` е за английския интерфейс):
+
+```bash
+uv run --no-project --with playwright python scripts/ui_check.py --out <временна папка>
 ```
 
 ---

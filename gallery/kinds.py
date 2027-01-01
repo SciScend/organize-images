@@ -18,6 +18,7 @@ import sqlite3
 import numpy as np
 
 from . import db, reader
+from .lang import tr
 
 KINDS = ("photo", "document", "other")
 
@@ -107,7 +108,7 @@ def classify(conn: sqlite3.Connection, model=None) -> int:
 def set_kind(conn: sqlite3.Connection, image_ids: list[int], kind: str) -> None:
     """'auto' gives the decision back to the program."""
     if kind != "auto" and kind not in KINDS:
-        raise ValueError("Видът е снимка, документ или друго")
+        raise ValueError(tr("Видът е снимка, документ или друго"))
     with conn:
         if kind == "auto":
             conn.executemany("UPDATE images SET kind_by = '' WHERE id = ?", [(i,) for i in image_ids])
