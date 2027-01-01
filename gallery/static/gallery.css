@@ -9,7 +9,7 @@
 .brand strong { flex: 1; font-weight: 700; }
 #sideClose, .sideopen, .shade { display: none; }
 .sidescroll { flex: 1 1 0; min-height: 0; overflow-y: auto; padding-block: var(--s1) var(--s2); }
-.sidebar nav, .sidebar .sidefoot, .sidebar section { padding: 0 var(--s2); flex: none; }
+#kinds, .sidebar nav, .sidebar .sidefoot, .sidebar section { padding: 0 var(--s2); flex: none; }
 .item { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 34px; padding: 3px 10px; border: 0; border-radius: var(--r-m); background: none; text-align: left; line-height: 1.2; cursor: pointer; }
 .item:hover { background: var(--hover); }
 .item:active { background: var(--control); }
@@ -31,7 +31,7 @@
 .tagsec .field { height: 32px; }
 #tags { padding: 2px; }
 #tags li { position: relative; }
-#tags .item { min-height: 30px; }
+#kinds .item, #tags .item { min-height: 30px; }
 #tags .grow { overflow-wrap: anywhere; }
 #tags .more { position: absolute; right: 3px; top: 50%; translate: 0 -50%; }
 #tags .more:not(:focus-visible) { opacity: 0; }
@@ -50,8 +50,8 @@
 .offline { border-radius: 0; flex: none; }
 #skipped { color: var(--muted); }
 .topbar { display: flex; align-items: center; gap: var(--s2); padding: var(--s3) var(--s5) 0; flex: none; }
-.search { flex: 1; max-width: 680px; }
-#kinds { margin-left: auto; }
+.search { flex: 1; }
+#tmList .search { max-width: 680px; }
 :is(#kindNotice, #absent, #backupError) .btn { flex: none; }
 :is(#absent, #backupError) .grow { overflow-wrap: anywhere; }
 .search .field { height: 40px; padding-right: 76px; }
@@ -312,7 +312,7 @@ label.setting { grid-template-columns: minmax(0, 1fr) auto; cursor: pointer; }
   #sideOpen.busy { box-shadow: inset 0 -3px 0 var(--accent); }
   #sideOpen.err { box-shadow: inset 0 -3px 0 var(--danger); }
   .topbar { padding: var(--s2) var(--s3) 0; flex-wrap: wrap; }
-  .search { flex-basis: 200px; }  /* below this the kinds go on the next line */
+  .search { flex-basis: 200px; }
   #kindNotice, #absent { flex-wrap: wrap; }
   :is(#kindNotice, #absent) .grow { flex: 1 0 calc(100% - 40px); }
   .viewhead { padding: var(--s2) var(--s3); }
@@ -325,8 +325,6 @@ label.setting { grid-template-columns: minmax(0, 1fr) auto; cursor: pointer; }
   .vedit { min-height: 220px; }
 }
 @media (max-width: 640px) {
-  #kinds { flex: 1 0 100%; }
-  #kinds button { flex: 1 1 auto; padding: 0 6px; }
   #chance { flex: 1 0 100%; }
   #chance button { flex: 1 1 auto; padding: 0 6px; }
   .viewhead h1 { font-size: var(--t-l); }
@@ -386,16 +384,11 @@ label.setting { grid-template-columns: minmax(0, 1fr) auto; cursor: pointer; }
   .lines .c { flex: 0 0 auto; }
   .help .cols { grid-template-columns: 1fr; }
 }
-@media (max-width: 460px) {
-  /* four names with their numbers do not fit on one line */
-  #kinds button { padding: 4px 0; line-height: 1.2; }
-  #kinds .n { display: block; }
-}
 @media (hover: none) {
   .keys { display: none; }
 }
 @media (pointer: coarse) {
-  .item, #tags .item, .filters .btn { min-height: 42px; }
+  .item, :is(#kinds, #tags) .item, .filters .btn { min-height: 42px; }
   .card .check { --size: 36px; }
   :is(.card.sel, .answers .card) .check { --size: 42px; }  /* it is shown smaller there */
   .vpanel .tag:has(button) { min-height: 38px; }
