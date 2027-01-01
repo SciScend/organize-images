@@ -254,9 +254,10 @@ def _hand_over(url: str, folders: list[str], args) -> int:
 def _tag_only(args) -> int:
     import time
 
-    from . import db, kinds, ocr
+    from . import db, kinds, meaning, ocr
     from .ai import DEFAULT_MODEL, NoModel, get_model
     from .autotag import embed_pending, retag
+    from .models import Models
 
     args.data.mkdir(parents=True, exist_ok=True)
     conn = db.connect(args.data / "gallery.db")
@@ -288,10 +289,17 @@ def _tag_only(args) -> int:
     n = embed_pending(conn, model, progress)
     ocr.sync_files(conn)
     kinds.classify(conn, model)
-    if ocr.available()[0] and (total := ocr.count_pending(conn, db.get_settings(conn))):
-        print(f"Разпознаване на текста на {total} снимки…", flush=True)
-        ocr.run_pending(conn, lambda d, t: print(f"  {d}/{t} снимки", flush=True) if d % 24 == 0 or d == t else None)
+    settings, models = db.get_settings(conn), Models(args.data / "models", args.model or DEFAULT_MODEL)
+    said = lambda d, t: print(f"  {d}/{t} снимки", flush=True) if d % 24 == 0 or d == t else None
+    if (by := ocr.chosen(settings, models)) and (total := ocr.count_pending(conn, settings, by=by)):
+        print(f"Разпознаване на текста на {total} снимки...", flush=True)
+        ocr.run_pending(conn, said, models=models)
         kinds.classify(conn, model)
+    if settings["meaning_enabled"] == "1" and models.searches and (total := len(meaning.pending(conn))):
+        print(f"Подготовка на {total} текста за търсене по смисъл...", flush=True)
+        with models.use("text") as text:
+            meaning.usual(conn, text)
+            meaning.embed_texts(conn, text, said)
     stats = retag(conn, model)
     print(f"Обработени {n} снимки. Автоматични тагове: {stats['auto']}, от папки: {stats['folder']}, "
           f"по текста: {stats['text']}, от прочетени документи: {stats['file']}.")

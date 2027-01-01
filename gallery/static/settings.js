@@ -1,10 +1,10 @@
 // The settings window. "Vocabulary" and "Rules" save each change at once; the other two tabs wait for "Save".
-import { $, api, ask, btn, busy, confirmAsk, dateText, el, fail, note, photos, plural, toast } from "/static/ui.js";
+import { $, api, ask, btn, busy, bytesText, confirmAsk, dateText, el, fail, keepFocus, note, number, photos, plural, toast } from "/static/ui.js";
 import { closeSide, needle, setView } from "/static/gallery.js";
-import { autoInfo, ocrInfo, poll, setInfo } from "/static/status.js";
+import { autoInfo, downloadText, ocrInfo, poll, searchInfo, setInfo } from "/static/status.js";
 
 const KEYS = ["auto_enabled", "learn_enabled", "folder_enabled", "vocab_threshold", "learn_similarity", "max_auto_tags",
-  "ocr_enabled", "ocr_scope", "ocr_tags", "text_learn_enabled", "text_learn_confidence", "texts_dir", "opus_enabled", "by_kind_enabled"];
+  "ocr_enabled", "ocr_scope", "ocr_tags", "text_learn_enabled", "text_learn_confidence", "texts_dir", "opus_enabled", "by_kind_enabled", "meaning_enabled", "ocr_reader"];
 const box = $("settings"), field = (k) => $("s_" + k);
 let tab = "general", saved = "";
 
@@ -16,7 +16,7 @@ export async function openSettings(name) {
   closeSide();
   try {
     const [auto, v, r] = await Promise.all([api("/api/auto"), api("/api/vocab"), api("/api/rules")]);
-    setInfo(auto.status, auto.ocr); claude = auto.claude; vocab = v; rules = r;
+    setInfo(auto); claude = auto.claude; vocab = v; rules = r;
     for (const k of KEYS) {
       const e = field(k), v = auto.settings[k];
       if (e.type === "checkbox") { e.checked = v === "1"; continue; }
@@ -25,10 +25,6 @@ export async function openSettings(name) {
     }
   } catch (e) { return fail(e); }
   saved = JSON.stringify(values());
-  const cmd = (ocrInfo.message || "").match(/sudo .+$/);
-  $("ocrMissing").hidden = ocrInfo.available;
-  if (!ocrInfo.available) $("ocrMissing").replaceChildren(note([(ocrInfo.message || "").replace(cmd ? cmd[0] : "", "").trim(), " ", cmd && el("code", {}, cmd[0]), " След това рестартирайте галерията."].filter(Boolean), "warn"));
-  field("ocr_enabled").disabled = !ocrInfo.available;
   field("opus_enabled").disabled = !claude && !field("opus_enabled").checked;
   $("opusInfo").textContent = claude ? "" : "Нужен е инсталиран Claude Code, а тук го няма.";
   $("textsInfo").textContent = ocrInfo.files ? `Сега: ${ocrInfo.texts_dir}, записани текстове: ${ocrInfo.files}.` : `Сега: ${ocrInfo.texts_dir}.`;
@@ -68,6 +64,7 @@ function sync() {
 // called after each question to the server about the background work
 export async function settingsStatus(changed) {
   if (!box.open && changed !== false) return;
+  renderReader(); renderSearch();
   const off = autoInfo.state === "off";
   $("setStatus").replaceChildren(...(autoInfo.state === "error" ? [note(autoInfo.message, "err")]
     : off ? [note(autoInfo.message && autoInfo.message !== "Изключено" ? autoInfo.message : "Фоновата обработка не работи, защото галерията е пусната с --no-auto. Настройките ще важат при следващо пускане без него.", "warn")]
@@ -76,10 +73,47 @@ export async function settingsStatus(changed) {
   if (changed) { if (!$("rules").contains(document.activeElement)) api("/api/rules").then(renderRules).catch(() => {}); estimate(); }
 }
 
+// ---------------------------------------------------------------- the models
+const FOR = { text: "сравнява текстове по смисъл", english: "превежда търсенето на английски", look: "познава какво има на снимката", reader: "чете текст от снимки" };
+const STATE = { ready: "готов", loading: "зарежда се", missing: "не е изтеглен", error: "грешка" };
+const get = (keys, label) => { const b = btn({ label, icon: "download", small: true, "data-key": "get:", onclick: () => busy(b, "Момент...", async () => { await api("/api/models/download", { keys }); await poll(); }) }); return b; };
+const downloading = () => { const bar = el("span", { className: "progress" }, el("i")), d = searchInfo.download; bar.firstChild.style.width = `${Math.min(100, (100 * d.done) / (d.total || 1))}%`; return [downloadText(d), bar]; };
+function renderSearch() {
+  const models = searchInfo.models.filter((m) => m.key !== "reader"), missing = models.filter((m) => m.state === "missing" || m.state === "error");
+  $("searchModels").replaceChildren(...models.map((m) => el("li", {}, el("div", { className: "a" }, el("strong", {}, m.name), el("div", { className: "muted small" }, `${FOR[m.key][0].toUpperCase()}${FOR[m.key].slice(1)}, ${bytesText(m.size)}`)),
+    el("span", { className: "b small" }, STATE[m.state], m.message && el("div", { className: "muted" }, m.message)))));
+  $("searchGet").hidden = !missing.length && !searchInfo.download;
+  keepFocus($("searchGet"), () => $("searchGet").replaceChildren(...(searchInfo.download ? [el("div", { className: "grow small" }, downloading())]
+    : missing.length ? [get(missing.map((m) => m.key), `Изтегли (${bytesText(missing.reduce((n, m) => n + m.size, 0))})`)] : [])));
+  const { done, total } = searchInfo.texts;
+  $("searchTexts").textContent = !total ? "Още няма прочетен текст." : done >= total ? `Готови са всички ${number(total)} текста.`
+    : `Готови са ${number(done)} от ${number(total)} текста.${missing.length ? " Останалите чакат моделите." : " Останалите се подготвят във фон."}`;
+  $("searchNoText").hidden = field("ocr_enabled").checked;
+  if (!field("ocr_enabled").checked) {
+    const box = note("Текстът на документите не се чете автоматично, затова непрочетените се намират само по вид, таг и папка.");
+    box.lastChild.classList.add("grow"); box.append(btn({ label: "Към \"Текст\"", small: true, "data-key": "text:", onclick: () => { showTab("text"); $("tab_text").focus(); } }));
+    keepFocus($("searchNoText"), () => $("searchNoText").replaceChildren(box));
+  }
+}
+function renderReader() {
+  const mine = searchInfo.models.find((m) => m.key === "reader");
+  if (!mine) return;
+  const can = ocrInfo.available || mine.state === "ready";
+  const cmd = (ocrInfo.message || "").match(/sudo .+$/);
+  $("ocrMissing").hidden = can;
+  if (!can) $("ocrMissing").replaceChildren(note([`Изтеглете четеца PP-OCR. Другата възможност: ${(ocrInfo.message || "").replace(cmd ? cmd[0] : "", "").trim()} `, cmd && el("code", {}, cmd[0]), " След това рестартирайте галерията."].filter(Boolean), "warn"));
+  if (field("ocr_enabled").disabled === can) { field("ocr_enabled").disabled = !can; syncForm(); }
+  const wanted = field("ocr_reader").value === "ppocr";
+  keepFocus($("readerInfo"), () => $("readerInfo").replaceChildren(...(!wanted ? [ocrInfo.tesseract ? "Прочетеното с PP-OCR остава, а Tesseract чете само новите снимки." : "Tesseract не е инсталиран."]
+    : mine.state === "ready" ? ["Чете повече думи от Tesseract, но е по-бавен. Прочетеното с Tesseract се чете още веднъж."]
+      : searchInfo.download ? downloading()
+        : [mine.message || "Чете повече думи от Tesseract, но е по-бавен. Още не е изтеглен.", " ", get(["reader"], `Изтегли (${bytesText(mine.size)})`)])));
+}
+
 // ---------------------------------------------------------------- reading text
 function syncForm() {
   const on = field("ocr_enabled").checked, some = field("ocr_scope").value !== "all";
-  field("ocr_scope").disabled = !on; field("ocr_tags").disabled = !on || !some;
+  field("ocr_scope").disabled = field("ocr_reader").disabled = !on; field("ocr_tags").disabled = !on || !some;
   estimate(); sync();
 }
 const minutes = (m) => (m < 1 ? "под минута" : m < 90 ? `около ${Math.round(m)} мин` : `около ${(m / 60).toFixed(1).replace(".", ",")} часа`);
@@ -89,7 +123,7 @@ function estimate() {
   wait = setTimeout(async () => {
     $("ocrInfo").hidden = !ocrInfo.available;
     if (!ocrInfo.available) return;
-    let e; try { e = await api("/api/ocr/estimate?" + new URLSearchParams({ ocr_scope: field("ocr_scope").value, ocr_tags: field("ocr_tags").value })); } catch (err) { return; }
+    let e; try { e = await api("/api/ocr/estimate?" + new URLSearchParams({ ocr_scope: field("ocr_scope").value, ocr_tags: field("ocr_tags").value, ocr_reader: field("ocr_reader").value })); } catch (err) { return; }
     const read = e.read ? `Прочетен е текстът на ${photos(e.read)}.` : "Още няма прочетен текст.";
     $("ocrInfo").replaceChildren(note(`${read} ${!field("ocr_enabled").checked ? "Автоматичното четене е изключено."
       : !e.pending ? "При тези настройки няма нови снимки за четене."
@@ -146,12 +180,11 @@ $("rForm").onsubmit = async (e) => {
 };
 
 // ---------------------------------------------------------------- copies
-const size = (n) => (n < 1e6 ? `${Math.max(1, Math.round(n / 1e3))} KB` : `${(n / 1e6).toLocaleString("bg-BG", { maximumFractionDigits: 1 })} MB`);
 function renderCopies({ copies, folder, error }) {
   if (folder) $("copiesDir").textContent = `Папка: ${folder}`;
   $("copies").replaceChildren(...(error ? [el("li", {}, note(error, "err"))] : []), ...copies.map((c) => {
     const date = dateText(c.made);
-    return el("li", { title: c.path }, el("div", { className: "a" }, el("strong", {}, date), el("div", { className: "muted small" }, `${c.title}, ${size(c.size)}`)),
+    return el("li", { title: c.path }, el("div", { className: "a" }, el("strong", {}, date), el("div", { className: "muted small" }, `${c.title}, ${bytesText(c.size)}`)),
       el("span", { className: "b small" }, `${plural(c.tags, "ваш таг", "ваши тага")} на ${photos(c.photos)}`),
       btn({ label: "Върни", icon: "undo-2", small: true, title: `Върни копието от ${date}`, onclick: () => goBack(c, date) }));
   }));
@@ -175,7 +208,8 @@ box.querySelectorAll("[role=tab]").forEach((b, i, all) => {
 });
 box.addEventListener("cancel", (e) => { if (e.target === box && dirty()) { e.preventDefault(); close(); } });
 box.addEventListener("input", sync);
-field("ocr_enabled").onchange = syncForm;
+field("ocr_enabled").onchange = () => { syncForm(); renderSearch(); };
+field("ocr_reader").onchange = () => { renderReader(); estimate(); };
 field("ocr_scope").onchange = syncForm;
 field("ocr_tags").oninput = estimate;
 $("setClose").onclick = close;

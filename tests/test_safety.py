@@ -238,7 +238,7 @@ class BackupTest(Base):
         copy = backup.make(c, self.db)
         started, seen = threading.Event(), []
 
-        def slow(conn, model, progress, stop, folder):
+        def slow(conn, model, progress, stop, folder, give_way):
             started.set()
             stop.wait(10)
             time.sleep(.1)
@@ -247,7 +247,7 @@ class BackupTest(Base):
 
         with (mock.patch("gallery.ai.get_model", return_value=mock.MagicMock()), mock.patch("gallery.ai.available", return_value=(True, "")),
               mock.patch.object(autotag, "embed_pending", slow), mock.patch.object(autotag, "retag", return_value={"auto": 0, "text": 0, "file": 0}),
-              mock.patch.object(autotag, "pending", return_value=[]), mock.patch("gallery.kinds.classify")):
+              mock.patch.object(autotag, "pending", return_value=["a photo"]), mock.patch("gallery.kinds.classify")):
             tagger = autotag.AutoTagger(self.db, self.base).start()
             self.addCleanup(tagger.stop)
             session = Session(self.db, tagger)

@@ -1,7 +1,7 @@
 // The gallery screen: list of photos, views, tags and folders at the side, selected photos.
-import { $, allButton, api, btn, busy, dialog, el, emptyState, fail, folderNames, icon, keepFocus, number, percent, photos, plural, quoted, sentence, session, shortPlace, sourceText, splitTags, tag, toast } from "/static/ui.js";
+import { $, allButton, api, btn, busy, bytesText, dialog, el, emptyState, fail, folderNames, icon, keepFocus, note, number, percent, photos, plural, quoted, sentence, session, shortPlace, sourceText, splitTags, tag, toast } from "/static/ui.js";
 import { openViewer, renderViewer, renderViewerCopies, renderViewerKind, renderViewerTags, showInViewer, textDirty } from "/static/viewer.js";
-import { finding, pollSoon } from "/static/status.js";
+import { downloadText, finding, poll, pollSoon, searchInfo } from "/static/status.js";
 
 const PAGE = 200, BIG_PAGE = 1000;
 const TAGS_ON_CARD = 5;
@@ -14,8 +14,12 @@ export const state = {
   before: null, // the list that was there before the similar ones: { view, kind, q, id }
   guest: null,  // an opened copy of a photo that is not in the list itself; viewIndex stays on the photo in the list
   news: null,   // how much the search for duplicates had found when the list was loaded
+  coming: false,       // a new list was asked for, and what is on the page is still the old one
+  how: "meaning",      // how to search a description: "meaning", or "exact" for the words themselves
+  found: {},           // what the server says about the search: { mode, sure, without, ready, corrected }
   touched: new Set(),  // photos changed since the list was loaded; they may not be in it any more
 };
+let typing;                  // the pause before what is written is searched
 const cards = new Map();     // photo id -> its element, only for the photos near the visible part
 const expanded = new Set();  // photos that show all their tags
 const VIEWS = { "": "Всички снимки", untagged: "Без тагове", review: "За преглед", check_text: "Текст за проверка", duplicates: "Дублирани" };
@@ -23,26 +27,34 @@ const KIND = { photo: "Снимки", document: "Документи", other: "Д
 const NONE_OF_KIND = { photo: ["image", "Тук няма обикновени снимки"], document: ["file-text", "Тук няма документи"],
   other: ["shapes", "Тук няма други изображения", "Тук идват картички, плакати, карти, схеми и екрани с малко текст. "] };
 
+// Where the two groups of a search by meaning meet: before it are the sure photos, after it the near ones. 0 when there is one group.
+const meet = () => (state.found.sure < state.total ? state.found.sure || 0 : 0);
 const roomy = () => state.view === "review" && !state.suggest;  // big cards with every suggestion
 
 // ---------------------------------------------------------------- list
 function query() {
   const p = new URLSearchParams({ q: $("q").value, sort: $("sort").value });
+  if (!state.like && !state.suggest) p.set("mode", state.how);  // these two are lists of their own
   if (state.view) p.set(state.view, "1");
   if (state.suggest) p.set("suggest", state.suggest);
   if (state.like) p.set("like", state.like.id);
   if (state.kind) p.set("kind", state.kind);
   return p;
 }
-export async function reload() {
-  Object.assign(state, { items: [], byId: new Map(), total: 0, done: false, failed: false, lastClicked: null, touched: new Set(), listId: state.listId + 1 });
+function forget() {
+  Object.assign(state, { items: [], byId: new Map(), total: 0, done: false, failed: false, lastClicked: null, touched: new Set(), found: {} });
+  expanded.clear(); clearGrid(); $("scroll").scrollTop = 0; $("searchNotes").replaceChildren();
+}
+// stay: the old photos are seen until the new ones come, so that the page does not blink at every letter
+export async function reload({ stay = false } = {}) {
+  clearTimeout(typing);
+  state.listId++; state.coming = true;
   if (state.suggest) { state.selected.clear(); $("decide").hidden = true; }  // its words are for the photos of the old list
-  expanded.clear();
   $("qClear").hidden = !$("q").value;
-  $("empty").hidden = true;
   keepList();
-  const waiting = setTimeout(skeleton, 150);
-  clearGrid(); $("scroll").scrollTop = 0;
+  let waiting;
+  if (stay) $("grid").inert = $("selAll").disabled = $("startReview").disabled = true;
+  else { forget(); $("empty").hidden = true; waiting = setTimeout(skeleton, 150); }
   renderTagList();
   try { await loadMore(true); } finally { clearTimeout(waiting); }
   if (state.suggest) await selectAll();  // every photo is a "yes" until its mark is taken away
@@ -52,19 +64,26 @@ function skeleton() {
   $("grid").replaceChildren(el("div", { className: "rows", "aria-hidden": "true" }, Array.from({ length: 18 }, () => el("div", { className: "card" }, el("div", { className: "ph skeleton" })))));
 }
 export async function loadMore(fresh = false, limit = PAGE) {
-  if ((state.loading && !fresh) || state.done) return;
+  if (!fresh && (state.loading || state.done)) return;
   state.loading = true; state.failed = false;
   const id = ++state.reqId;
   try {
-    let data, news, at = Math.max(0, state.items.length - state.touched.size);
+    let data, news, at = fresh ? 0 : Math.max(0, state.items.length - state.touched.size);
     do {  // a reviewed photo leaves the list on the server, so the rest moves up; ask from earlier and skip the known ones
       const p = query(); p.set("offset", at); p.set("limit", limit);
+      if (!fresh && state.found.order) p.set("order", state.found.order);
       data = await api("/api/images?" + p);
       if (id !== state.reqId) return;  // a newer search superseded this one
-      news = data.items.filter((it) => !state.byId.has(it.id));
+      if (!fresh && state.found.order && data.order !== state.found.order) return reload();  // the server does not have this order any more
+      news = fresh ? data.items : data.items.filter((it) => !state.byId.has(it.id));
       at += data.items.length;
     } while (!news.length && data.items.length && at < data.total);
-    if (fresh) { clearGrid(); state.marks = data.marks; state.news = data.news; }
+    if (fresh) {
+      forget(); newList();
+      state.marks = data.marks; state.news = data.news; state.total = data.total;
+      state.found = { mode: data.mode, sure: data.sure, order: data.order, without: data.without, ready: data.ready, corrected: data.corrected };
+      if (data.without === "loading") waitForModels(state.listId);
+    }
     for (const it of news) {
       it.index = state.items.length;
       state.items.push(it); state.byId.set(it.id, it);
@@ -75,18 +94,21 @@ export async function loadMore(fresh = false, limit = PAGE) {
     layOut();
     if (fresh) makeCurrent(0);
     $("sentinel").replaceChildren();
+    if (fresh) renderNotes();
     renderCount(); syncSelection();
   } catch (e) {
     if (id !== state.reqId) return;
+    if (fresh) { forget(); newList(); }
     state.failed = true;
     const again = btn({ label: "Опитай пак", icon: "refresh-cw", onclick: () => (fresh ? reload() : loadMore()) });
     if (fresh) {
-      clearGrid(); $("count").textContent = ""; $("startReview").hidden = $("selAll").disabled = true; syncSelection();
+      $("count").textContent = ""; $("startReview").hidden = $("selAll").disabled = true; syncSelection();
       showEmpty({ icon: "unplug", title: "Снимките не се заредиха", text: sentence(e.message), actions: [again] });
     } else $("sentinel").replaceChildren(again);
   } finally { if (id === state.reqId) state.loading = false; }
   if (!state.done && !state.failed && sentinelNear()) loadMore();  // the page is not full yet
 }
+function newList() { state.coming = false; $("grid").inert = $("startReview").disabled = false; }
 const sentinelNear = () => $("sentinel").getBoundingClientRect().top < window.innerHeight + 600;
 new IntersectionObserver((es) => { if (es[0].isIntersecting && state.items.length && !state.failed) loadMore(); },
   { root: $("scroll"), rootMargin: "900px" }).observe($("sentinel"));
@@ -94,7 +116,7 @@ new IntersectionObserver((es) => { if (es[0].isIntersecting && state.items.lengt
 function showEmpty(what) { $("empty").replaceChildren(...emptyState(what)); $("empty").hidden = false; }
 export function renderCount() {
   renderTitle();
-  $("count").textContent = photos(state.total);
+  $("count").textContent = countText();
   $("selAll").disabled = !state.total;
   $("startReview").hidden = state.view !== "review" || !state.total || !!state.suggest;
   if (state.total) { $("empty").hidden = true; return; }
@@ -124,9 +146,87 @@ function renderTitle() {
   h.textContent = like ? `Подобни на ${state.like.name}` : !state.view && state.kind ? KIND[state.kind] : VIEWS[state.view];
   h.title = like ? h.textContent : "";  // a long name is cut
   h.parentNode.classList.toggle("like", like);
-  $("likeStop").hidden = !like; $("sort").hidden = like;  // the nearest is first
+  $("likeStop").hidden = !like;
+  const { mode } = state.found;
+  $("searchMode").hidden = !mode || like || !!state.suggest || state.view === "duplicates";
+  $("searchMode").querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", b.dataset.how === state.how));
+  $("sort").hidden = like || mode === "meaning";  // the nearest is first
   if (like) { $("likeStop").title = `${backText()} (Esc)`; $("likeStop").setAttribute("aria-label", backText()); }
 }
+
+// ---------------------------------------------------------------- search by meaning
+function countText() {
+  const { mode, sure, without, ready } = state.found;
+  if (mode !== "meaning") return photos(state.total);
+  const near = state.total - sure;
+  const said = [[sure && plural(sure, "сигурна", "сигурни"), near && plural(near, "близка", "близки")].filter(Boolean).join(", ") || photos(0)];
+  if (without === "loading") said.push("Още се търси по смисъл");
+  else if (!without && ready.done < ready.total) said.push(`Още се подготвят ${number(ready.total - ready.done)} от ${number(ready.total)} текста`);
+  return said.join(". ");
+}
+// The models for the search that are not there: words about them and a button. Null when all of them are.
+function modelsNote() {
+  const { models = [], download } = searchInfo, needed = models.filter((m) => m.key !== "reader" && m.state !== "ready");
+  const size = needed.reduce((sum, m) => sum + m.size, 0), bad = needed.find((m) => m.state === "error");
+  if (!needed.length) return null;
+  const get = btn({ label: bad ? "Опитай пак" : "Изтегли", icon: bad ? "refresh-cw" : "download", small: true, "data-key": "models:",
+    onclick: () => busy(get, "Момент...", async () => { await api("/api/models/download", {}); await poll(); }) });
+  if (download) {
+    const bar = el("span", { className: "progress" }, el("i"));
+    bar.firstChild.style.width = `${Math.min(100, (100 * download.done) / (download.total || 1))}%`;
+    return note([`${downloadText(download)} Дотогава се търси по думи.`, bar], "", "download");
+  }
+  if (needed.some((m) => m.state === "loading")) return null;
+  const box = note(bad ? `Търси се само по думи. ${sentence(bad.message)}`
+    : `Търси се само по думи. За търсене по смисъл трябва да се изтеглят модели (${bytesText(size)}, веднъж). После всичко става на този компютър.`, bad ? "warn" : "");
+  box.lastChild.classList.add("grow"); box.append(get);
+  return box;
+}
+function renderNotes() {
+  const { mode, sure, without, corrected = [] } = state.found, notes = [];
+  if (mode === "meaning") {
+    if (without === "model") notes.push(modelsNote());
+    if (without === "failed") notes.push(note("Търсенето по смисъл не успя този път. Показано е намереното по думи.", "warn"));
+    const said = corrected.map(([wrong, right]) => `Няма снимки с "${wrong}". Показани са тези с "${right}".`);
+    if (!sure && state.total) said.push("Няма сигурен резултат. Това е най-близкото:");
+    if (said.length) notes.push(note(said.join(" ")));
+  }
+  keepFocus($("searchNotes"), () => $("searchNotes").replaceChildren(...notes.filter(Boolean)));
+}
+// After the state of the background work was asked. When what was missing has come, the same is searched again.
+export function searchChanged(texts) {
+  const { mode, ready } = state.found;
+  if (mode !== "meaning" || state.coming) return;
+  if (ready.done !== texts.done || ready.total !== texts.total) { state.found.ready = texts; renderCount(); }
+  if (state.found.without !== "model") return;
+  if (searchInfo.models.every((m) => m.key === "reader" || m.state === "ready")) return searchAgain(state.listId);
+  renderNotes();
+}
+// These were the results by words only. They are changed by themselves only while nobody works with them.
+async function waitForModels(list) {
+  for (let now = "loading"; now === "loading";) {
+    await new Promise((r) => setTimeout(r, 500));
+    if (state.listId !== list) return;
+    try { now = (await api("/api/search/ready", {})).without; } catch (e) { return; }
+  }
+  if (state.listId === list) await searchAgain(list);
+}
+async function searchAgain(list) {
+  const working = state.viewIndex >= 0 || state.selected.size || state.screen || $("scroll").scrollTop > 0;
+  if (state.listId !== list) return;
+  if (!working) return reload({ stay: true });
+  state.found.without = "";
+  const box = note("Вече може да се търси и по смисъл.");
+  box.lastChild.classList.add("grow"); box.append(btn({ label: "Потърси пак", icon: "search", small: true, onclick: () => reload() }));
+  $("searchNotes").replaceChildren(box); renderCount();
+}
+let readyAsked = -1e9;  // when the models were asked for, while somebody types
+function getReady() {
+  if (state.how !== "meaning" || performance.now() - readyAsked < 60000) return;
+  readyAsked = performance.now();
+  api("/api/search/ready", {}).catch(() => {});
+}
+
 function chooseKind(kind) {
   if (state.kind === kind) return;
   state.kind = kind;
@@ -135,7 +235,7 @@ function chooseKind(kind) {
 export function setKind(kind) { chooseKind(kind); return reload(); }
 
 // ---------------------------------------------------------------- the similar photos, and back
-const listNow = () => ({ view: state.view, kind: state.kind, q: $("q").value });
+const listNow = () => ({ view: state.view, kind: state.kind, q: $("q").value, how: state.how });
 const backText = () => (state.before.q ? "Обратно към търсенето" : `Обратно към "${!state.before.view && state.before.kind ? KIND[state.before.kind] : VIEWS[state.before.view]}"`);
 export async function showSimilar(it) {
   state.before = state.like ? state.before : { ...listNow(), id: it.id };
@@ -162,7 +262,7 @@ function keepList() {
 export function restoreList() {
   const was = JSON.parse(session.get("list") || "null");
   if (!was || !state.folders || was.folders.join("\n") !== state.folders.join("\n")) return;
-  state.view = was.view; state.kind = was.kind; $("q").value = was.q; $("sort").value = was.sort;
+  state.view = was.view; state.kind = was.kind; $("q").value = was.q; $("sort").value = was.sort; state.how = was.how || "meaning";
 }
 
 // Another screen in the place of the photos. They keep their layout and scroll position behind it.
@@ -207,6 +307,7 @@ function renderViews() {
 // The photos are laid out in blocks of a few rows. Only the blocks near the visible part
 // hold elements; the others are empty boxes of the same height. So 10 000 photos scroll like 100.
 const ROWS = 4, NEAR = 1200;
+// The sure photos of a search and the near ones begin in blocks of their own.
 let blocks = [], columns = 0;
 const near = new IntersectionObserver((es) => {
   for (const e of es) if (e.target.isConnected) (e.isIntersecting ? fill : drain)(blocks[e.target.dataset.n]);
@@ -219,29 +320,34 @@ function measure() {
   const w = $("grid").clientWidth;
   return Math.max(1, Math.floor((w + gap) / (Math.min(least, w) + gap)));
 }
+const blockOf = (i) => blocks.find((b) => i < b.to);
 function clearGrid() { near.disconnect(); cards.clear(); blocks = []; columns = 0; $("grid").replaceChildren(); }
 // makes boxes for the photos that do not have one yet
 function layOut() {
   if (!columns) { columns = measure(); $("grid").style.setProperty("--columns", columns); $("grid").classList.toggle("review", roomy()); }
-  const size = columns * ROWS, last = blocks[blocks.length - 1];
-  if (last && last.live) {  // it may have had room for more
-    const focus = last.box.contains(document.activeElement);
-    drain(last, true); fill(last);
+  const border = meet(), last = blocks[blocks.length - 1];
+  const end = (from) => Math.min(from + columns * ROWS, from < border ? border : Infinity, state.items.length);
+  if (last && end(last.from) > last.to) {  // it had room for more
+    const focus = last.box.contains(document.activeElement), live = last.live;
+    if (live) drain(last, true);
+    last.to = end(last.from); last.box.style.height = `${guess(last)}px`;
+    if (live) fill(last);
     if (focus) focusCurrent();
   }
-  while (blocks.length * size < state.items.length) {
+  for (let from; (from = blocks.length ? blocks[blocks.length - 1].to : 0) < state.items.length;) {
+    if (from && from === border) $("grid").append(el("div", { className: "nearhead", role: "presentation" }, el("h2", {}, "Близки")));
     const box = el("div", { className: "rows", role: "presentation", "data-n": blocks.length });
-    const b = { box, from: blocks.length * size, live: false };
+    const b = { box, from, to: end(from), live: false };
     blocks.push(b); box.style.height = `${guess(b)}px`;
     $("grid").append(box);
     if (blocks.length < 3) fill(b);  // the first screen appears at once
     near.observe(box);
   }
 }
-const photosOf = (b) => state.items.slice(b.from, b.from + columns * ROWS);
+const photosOf = (b) => state.items.slice(b.from, b.to);
 function guess(b) {
   const w = $("grid").clientWidth / columns;
-  return Math.ceil(photosOf(b).length / columns) * (roomy() ? w * .75 + 190 : w + 70);
+  return Math.ceil(photosOf(b).length / columns) * ((roomy() ? w * .75 + 190 : w + 70) + (state.found.mode === "meaning" ? 36 : 0));
 }
 function fill(b) {
   if (!b || b.live) return;
@@ -261,8 +367,8 @@ new ResizeObserver(() => {
   const top = $("scroll").getBoundingClientRect().top, moved = $("scroll").scrollTop > 0;
   const first = state.items.findIndex((it) => cards.get(it.id)?.getBoundingClientRect().bottom > top);
   clearGrid(); layOut(); makeCurrent(Math.max(0, first));
-  if (first > 0 && moved) { const b = blocks[Math.floor(first / (columns * ROWS))]; fill(b); cardAt(first).scrollIntoView({ block: "start" }); }
-  if (focus >= 0) { fill(blocks[Math.floor(focus / (columns * ROWS))]); makeCurrent(focus); focusCurrent(); }
+  if (first > 0 && moved) { fill(blockOf(first)); cardAt(first).scrollIntoView({ block: "start" }); }
+  if (focus >= 0) { fill(blockOf(focus)); makeCurrent(focus); focusCurrent(); }
 }).observe($("grid"));
 
 // ---------------------------------------------------------------- one photo in the grid
@@ -290,7 +396,7 @@ function card(it) {
   fit.style.aspectRatio = `${w} / ${h}`;
   const c = el("div", { className: "card" + (sel ? " sel" : ""), role: "listitem", "aria-posinset": it.index + 1, "aria-setsize": state.total },
     el("div", { className: "ph" }, fit),
-    el("div", { className: "meta" }, el("div", { className: "fname", title: it.path }, it.name), state.suggest ? answerPart(it) : roomy() ? reviewPart(it) : cardTags(it)));
+    el("div", { className: "meta" }, el("div", { className: "fname", title: it.path }, it.name), state.found.mode === "meaning" && foundPart(it.why), state.suggest ? answerPart(it) : roomy() ? reviewPart(it) : cardTags(it)));
   c.dataset.id = it.id;
   check.onclick = (ev) => toggleSelect(it.index, ev.shiftKey);
   open.onclick = (ev) => {
@@ -300,6 +406,15 @@ function card(it) {
   cards.set(it.id, c);
   setTab(c, it.index === current);
   return c;
+}
+// Why the search found it: a part of the text, the tag or the name with the searched words, or how near the meaning is.
+const HOW = { tag: "таг: ", folder: "папка: ", name: "име: ", meaning: "по смисъл: ", look: "по вида", beside: "снимано заедно с друг резултат" };
+function foundPart(why) {
+  if (!why) return null;
+  const text = [...why.text], parts = [];  // the server counts letters, and a string in JavaScript may count one letter twice
+  let at = 0;
+  for (const [a, b] of why.marks) { parts.push(text.slice(at, a).join(""), el("mark", {}, text.slice(a, b).join(""))); at = b; }
+  return el("div", { className: "found" }, HOW[why.how] && el("span", { className: "muted" }, HOW[why.how]), ...parts, text.slice(at).join(""));
 }
 // A suggestion is confirmed by a click; a click on a confirmed one makes it a suggestion again.
 export function photoTag(it, t, opts = {}) {
@@ -360,12 +475,20 @@ function makeCurrent(i) {
 }
 const focusCurrent = () => cardAt(current)?.querySelector(".open").focus({ preventScroll: true });
 export function focusPhoto(i) {
-  if (columns) fill(blocks[Math.floor(i / (columns * ROWS))]);
+  if (columns) fill(blockOf(i));
   const c = cardAt(i);
   if (!c) return $("scroll").focus();
   makeCurrent(i);
   c.scrollIntoView({ block: "nearest" });
   focusCurrent();
+}
+// The photo in the same column of the row under or over this one; -1 when there is no such row. A shorter row gives its last photo.
+function nextRow(i, down) {
+  const border = i < meet() ? 0 : meet(), stop = i < meet() ? meet() : state.items.length;  // where the group of the photo begins and ends
+  const column = (i - border) % columns, row = i - column + (down ? columns : -columns);
+  if (row >= border && row < stop) return Math.min(row + column, stop - 1);
+  if (down) return stop < state.items.length ? Math.min(stop + column, state.items.length - 1) : -1;
+  return border ? Math.min(border - 1, border - 1 - (border - 1) % columns + column) : -1;
 }
 $("grid").addEventListener("focusin", (e) => {
   const it = state.byId.get(+e.target.closest(".card")?.dataset.id);
@@ -373,10 +496,14 @@ $("grid").addEventListener("focusin", (e) => {
 });
 $("grid").addEventListener("keydown", async (e) => {
   if (e.ctrlKey || e.metaKey || e.altKey) return;
-  const to = { ArrowRight: current + 1, ArrowLeft: current - 1, ArrowDown: current + columns, ArrowUp: current - columns, Home: 0, End: state.items.length - 1 }[e.key];
+  const rows = { ArrowDown: true, ArrowUp: false }[e.key];
+  let to = rows != null ? nextRow(current, rows) : { ArrowRight: current + 1, ArrowLeft: current - 1, Home: 0, End: state.items.length - 1 }[e.key];
   if (to != null) {
     e.preventDefault();
-    if (to >= state.items.length && !state.done) await loadMore();
+    if ((rows ? to < 0 || current + columns >= state.items.length : to >= state.items.length) && !state.done) {
+      await loadMore();
+      if (rows) to = nextRow(current, true);
+    }
     if (to >= 0 && to < state.items.length) focusPhoto(to);
   } else if (e.key === " " && e.target.classList.contains("open")) { e.preventDefault(); toggleSelect(current, e.shiftKey); }
 });
@@ -405,7 +532,7 @@ export function syncSelection() {
   }
   const n = state.selected.size;
   $("grid").classList.toggle("selecting", n > 0 || !!state.suggest); $("grid").classList.toggle("answers", !!state.suggest);
-  allButton($("selAll"), allSelected(), state.suggest ? "Махни отметките" : undefined);
+  allButton($("selAll"), allSelected(), state.suggest ? "Махни отметките" : undefined, meet() ? "Избери сигурните" : undefined);
   $("decide").hidden = !state.suggest || !state.items.length;
   if (state.suggest) { $("bulk").hidden = true; return renderDecide(); }
   $("bulk").hidden = !n;
@@ -469,12 +596,15 @@ async function loadRest(list) {
   else await loadMore(false, BIG_PAGE);
   return true;
 }
-const allSelected = () => state.done && state.items.length > 0 && state.items.every((it) => state.selected.has(it.id));
+// Among the near photos many are wrong, so "all" are the sure ones when there are such.
+const allLoaded = () => state.done || (meet() && state.items.length >= meet());
+const allOfThem = () => state.items.slice(0, meet() || undefined);
+const allSelected = () => allLoaded() && state.items.length > 0 && allOfThem().every((it) => state.selected.has(it.id));
 async function selectAll() {
   const list = state.listId;
-  while (await loadRest(list));
+  while (!allLoaded() && await loadRest(list));
   if (state.failed || state.listId !== list) return;  // failed, or another search began meanwhile
-  for (const it of state.items) state.selected.set(it.id, it);
+  for (const it of allOfThem()) state.selected.set(it.id, it);
   syncSelection();
 }
 
@@ -585,23 +715,25 @@ export async function requestOcr(ids) {
 }
 // Update the tags of the photos already on the page, keeping their order and the scroll position.
 export async function refreshLoaded() {
+  if (state.coming && state.items.length) return;  // everything is new in a moment
   if (!state.items.length) return reload();
   const id = state.reqId, n = state.items.length;
   let total = state.total, news = null;
   for (let at = 0; at < n; at += BIG_PAGE) {
-    const p = query(); p.set("offset", at); p.set("limit", Math.min(BIG_PAGE, n - at));
+    const p = query(); p.set("offset", at); p.set("limit", Math.min(BIG_PAGE, n - at)); p.set("again", "1");
+    if (state.found.order) p.set("order", state.found.order);  // so that the server keeps it for the next pages
     const data = await api("/api/images?" + p);
     if (id !== state.reqId) return;
     total = data.total; news ??= data.news;
     for (const f of data.items) {
-      const it = state.byId.get(f.id), changed = it && ["tags", "auto", "info", "confirmed", "kind", "kind_by", "copies"].filter((k) => JSON.stringify(it[k]) !== JSON.stringify(f[k]));
+      const it = state.byId.get(f.id), changed = it && ["tags", "auto", "info", "confirmed", "kind", "kind_by", "copies", "why"].filter((k) => JSON.stringify(it[k]) !== JSON.stringify(f[k]));
       if (!it || !changed.length) continue;
       for (const k of changed) it[k] = f[k];
       refreshCard(it);
     }
   }
   state.news = news;
-  if (total !== state.total) { state.total = total; renderCount(); }
+  if (total !== state.total && state.found.mode !== "meaning") { state.total = total; renderCount(); }
   syncSelection();
   if (state.viewIndex >= 0) { renderViewerTags(); renderViewerCopies(); }
 }
@@ -613,8 +745,9 @@ export async function foundDuplicates() {
 }
 
 // ---------------------------------------------------------------- tags at the side
-const terms = () => ($("q").value.toLowerCase().match(/-?(?:[^\s",]+:)?"[^"]+"|[^\s,]+/g) || []);
-export const needle = (name) => (/[\s,]/.test(name) ? `"${name}"` : name);
+// A tag is searched as a tag and not as a word, which would be a description.
+export const needle = (name) => `таг:"${name}"`;
+const placeOfTag = (name) => ` ${$("q").value.toLowerCase()} `.indexOf(` ${needle(name)} `);  // -1: it is not searched
 export async function loadTags() {
   const only = state.kind ? `?kind=${state.kind}` : "", asked = state.kind;
   const [tags, counts, kinds] = await Promise.all([api("/api/tags" + only), api("/api/counts" + only), api("/api/kinds")]);
@@ -623,23 +756,25 @@ export async function loadTags() {
   document.querySelectorAll("#kinds [data-n]").forEach((s) => { s.textContent = number(kinds[s.dataset.n]); });
   document.querySelectorAll("#kinds button").forEach((b) => b.setAttribute("aria-pressed", b.dataset.kind === state.kind));
   $("tagList").replaceChildren(...tags.map((t) => el("option", { value: t.name })));
+  $("searchTags").replaceChildren(...tags.map((t) => el("option", { value: needle(t.name), label: t.name })));
   renderTagList(); renderViews();
 }
 function searchTag(name, add) {
   if (state.screen) showScreen("");
-  const now = terms(), n = needle(name), on = now.includes(n);
+  const now = $("q").value.trim(), n = needle(name), at = placeOfTag(name);
   if (!add) { closeSide(); state.like = null; }
   if (state.view === "untagged") { state.view = ""; renderViews(); }  // a tag cannot be found among photos without tags
-  search((on ? now.filter((t) => t !== n) : add ? [...now, n] : [n]).join(" "));
+  const old = $("q").value;
+  search(at >= 0 ? `${old.slice(0, at).trimEnd()} ${old.slice(at + n.length).trimStart()}`.trim() : add && now ? `${now} ${n}` : n);
 }
 let currentTag = null;  // Tab goes to one tag only; the arrows move between the tags and to their plus
 function renderTagList() {
-  const f = $("tagFilter").value.trim().toLowerCase(), now = terms();
+  const f = $("tagFilter").value.trim().toLowerCase();
   const list = state.tags.filter((t) => !f || t.name.includes(f));
   if (!list.some((t) => t.name === currentTag)) currentTag = list.length ? list[0].name : null;
   $("tagTotal").textContent = state.tags.length ? number(state.tags.length) : "";
   keepFocus($("tags"), () => $("tags").replaceChildren(...(list.length ? list.map((t) => {
-    const on = now.includes(needle(t.name));
+    const on = placeOfTag(t.name) >= 0;
     return el("li", { "data-tag": t.name },
       el("button", { type: "button", className: "item", "aria-pressed": String(on), "data-key": `tag:${t.name}`, tabIndex: t.name === currentTag ? 0 : -1,
         title: `${photos(t.count)}${t.auto ? `, ${number(t.auto)} за преглед` : ""}\nCtrl+клик добавя тага към търсенето`,
@@ -734,11 +869,12 @@ $("shade").onclick = closeSide;
 matchMedia("(min-width: 901px)").addEventListener("change", closeSide);
 
 // ---------------------------------------------------------------- wiring
-let typing;
-$("q").addEventListener("input", () => { clearTimeout(typing); $("qClear").hidden = !$("q").value; typing = setTimeout(reload, 250); });
-$("q").addEventListener("keydown", (e) => { if (e.key === "Enter") { clearTimeout(typing); reload(); } });
+const searchNow = () => reload({ stay: true });
+$("q").addEventListener("input", () => { clearTimeout(typing); $("qClear").hidden = !$("q").value; typing = setTimeout(searchNow, 250); if ($("q").value) getReady(); });
+$("q").addEventListener("keydown", (e) => { if (e.key === "Enter") searchNow(); });
+$("searchMode").addEventListener("click", (e) => { const b = e.target.closest("[data-how]"); if (b && b.dataset.how !== state.how) { state.how = b.dataset.how; searchNow(); } });
 $("qClear").onclick = () => { search(""); $("q").focus(); };
-$("sort").onchange = reload;
+$("sort").onchange = () => reload();
 $("tagFilter").oninput = renderTagList;
 $("views").addEventListener("click", (e) => { const b = e.target.closest("[data-view]"); if (b) setView(b.dataset.view); });
 $("kinds").addEventListener("click", (e) => { const b = e.target.closest("[data-kind]"); if (b) setKind(b.dataset.kind); });
@@ -758,7 +894,7 @@ $("bulkRot").onclick = () => rotate(selectedIds(), 90);
 $("bulkOcr").onclick = () => requestOcr(selectedIds());
 $("selAll").onclick = async () => {
   if (allSelected()) return clearSelection();
-  if (state.done) return selectAll();
+  if (allLoaded()) return selectAll();
   await busy($("selAll"), "Избиране...", selectAll);
   syncSelection();  // the button has its own words again
 };

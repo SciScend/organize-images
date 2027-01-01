@@ -22,6 +22,7 @@ a photo you removed them from.
 from __future__ import annotations
 
 import contextlib
+import logging
 import re
 import sqlite3
 import threading
@@ -31,9 +32,9 @@ from pathlib import Path
 
 import numpy as np
 
-from . import db, kinds, ocr
+from . import db, kinds, meaning, ocr
 
-BATCH = 16
+BATCH = 4  # one photo takes as long as in a larger group, and a search waits less
 
 _SKIP_DIR = re.compile(
     r"^(dcim|camera|camera ?roll|100andro|\d{3}apple|\d{3}media|pictures?|photos?|images?|img|"
@@ -58,14 +59,16 @@ def pending(conn: sqlite3.Connection, model_name: str, folder: db.Folder = "") -
     ).fetchall()
 
 
-def embed_pending(conn, model, progress=None, stop: threading.Event | None = None, folder: db.Folder = "") -> int:
-    """Compute embeddings for new or changed photos. Returns how many were done."""
+def embed_pending(conn, model, progress=None, stop: threading.Event | None = None, folder: db.Folder = "", give_way=lambda: None) -> int:
+    """Compute embeddings for new or changed photos. Returns how many were done.
+    give_way: called before each group of photos; waits while somebody searches."""
     from .ai import to_blob
 
     rows = pending(conn, model.name, folder)
     done = 0
     with ThreadPoolExecutor(max_workers=4) as pool:
         for start in range(0, len(rows), BATCH):
+            give_way()
             if stop is not None and stop.is_set():
                 break
             batch = rows[start:start + BATCH]
@@ -290,10 +293,11 @@ class AutoTagger:
 
     def __init__(self, db_path, cache_dir, model_name: str | None = None):
         from .ai import DEFAULT_MODEL, available
+        from .models import Models
 
         self.db_path = db_path
-        self.cache_dir = cache_dir
         self.model_name = model_name or DEFAULT_MODEL
+        self.models = Models(cache_dir, self.model_name)
         self.ok, why = available()
         self.status = {"state": "idle" if self.ok else "off", "done": 0, "total": 0,
                        "message": why, "updated": time.time()}
@@ -352,7 +356,31 @@ class AutoTagger:
         self.status.update(kw, updated=time.time())
 
     def _loop(self):
-        from .ai import DOWNLOAD_SIZE, NoModel, get_model
+        from .ai import DOWNLOAD_SIZE, NoModel
+
+        def look():
+            """The model of the images, which is downloaded the first time."""
+            if not self.models.loaded("look"):
+                self._set(state="loading", done=0, total=0, message="Зареждане на модела...")
+            return self.models.use("look", lambda size: self._set(
+                state="loading", done=size, total=DOWNLOAD_SIZE,
+                message="Изтегляне на модела за разпознаване. Става само веднъж, после не трябва интернет."))
+
+        stopped = self._interrupt.is_set
+        give_way = lambda: self.models.give_way(stopped)
+
+        def prepare_texts(conn):
+            """For the search by meaning. It is not needed for the tags, so when it fails they are made all the same."""
+            on = lambda: db.get_settings(conn)["meaning_enabled"] == "1"
+            if not on() or not self.models.searches or self.models.broken("text") or not (waiting := len(meaning.pending(conn))):
+                return
+            self._set(state="indexing", done=0, total=waiting, message="Подготвяне на текстовете за търсене по смисъл...")
+            try:
+                with self.models.use("text") as reader:
+                    meaning.usual(conn, reader)
+                    meaning.embed_texts(conn, reader, lambda d, t: self._set(done=d, total=t), lambda: stopped() or not on(), give_way)
+            except Exception:
+                logging.getLogger(__name__).exception("texts for the search by meaning")
 
         while not self._stop.is_set():
             self._wake.wait()
@@ -369,29 +397,31 @@ class AutoTagger:
             folder = self.folders
             conn = db.connect(self.db_path)
             try:
-                model = None
-                if db.get_settings(conn)["auto_enabled"] == "1":
-                    if self.status["state"] in ("idle", "off", "disabled", "error"):
-                        self._set(state="loading", done=0, total=0, message="Зареждане на модела...")
-                    model = get_model(self.model_name, self.cache_dir, lambda size: self._set(
-                        state="loading", done=size, total=DOWNLOAD_SIZE,
-                        message="Изтегляне на модела за разпознаване. Става само веднъж, после не трябва интернет."))
-                    if full:
-                        self._set(state="embedding", done=0, total=len(pending(conn, model.name, folder)),
-                                  message="Разпознаване на снимките…")
-                        embed_pending(conn, model, lambda d, t: self._set(done=d, total=t), self._interrupt, folder)
+                settings, model = db.get_settings(conn), None
+                if settings["auto_enabled"] == "1":
+                    model = meaning.LookTexts(conn, self.model_name, look)  # the model itself is loaded only when it is needed
+                    if full and (waiting := len(pending(conn, self.model_name, folder))):
+                        with look() as eyes:
+                            self._set(state="embedding", done=0, total=waiting, message="Разпознаване на снимките…")
+                            embed_pending(conn, eyes, lambda d, t: self._set(done=d, total=t), self._interrupt, folder, give_way)
                 if self._interrupt.is_set():
                     continue
                 ocr.sync_files(conn)  # .md files written by Claude or by hand come first
                 kinds.classify(conn, model)
-                if ocr.available()[0] and ocr.pending(conn, limit=1, folder=folder):
+                prepare_texts(conn)  # the reading may take an hour, and what has a text already can be found meanwhile
+                if self._interrupt.is_set():
+                    continue
+                by = ocr.chosen(settings, self.models)
+                if by and ocr.pending(conn, settings, 1, folder, by):
                     # after embedding: only now it is known which new photos are documents
-                    self._set(state="ocr", done=0, total=ocr.count_pending(conn, db.get_settings(conn), folder),
-                              message="Разпознаване на текста…")
-                    ocr.run_pending(conn, lambda d, t: self._set(done=d, total=t), self._interrupt, folder)
+                    self._set(state="ocr", done=0, total=ocr.count_pending(conn, settings, folder, by), message="Разпознаване на текста...")
+                    ocr.run_pending(conn, lambda d, t: self._set(done=d, total=t), self._interrupt, folder, self.models, give_way)
                     if self._interrupt.is_set():
                         continue
                     kinds.classify(conn, model)  # the new text decides the ones the model was not sure about
+                prepare_texts(conn)
+                if self._interrupt.is_set():
+                    continue
                 self._set(state="tagging", message="Поставяне на тагове…")
                 stats = retag(conn, model)
                 if model is None:

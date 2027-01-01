@@ -11,6 +11,8 @@ dependencies = [
     "transformers>=4.49",
     "sentencepiece>=0.2",
     "protobuf>=4",
+    "onnxruntime>=1.32",
+    "rapidocr>=3.10.1",
 ]
 
 [project.scripts]

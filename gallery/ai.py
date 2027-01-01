@@ -29,7 +29,7 @@ class ImageModel:
         import torch
         from transformers import AutoModel, AutoProcessor
 
-        torch.set_num_threads(max(1, (os.cpu_count() or 2) - 1))
+        torch.set_num_threads(min(8, max(1, (os.cpu_count() or 2) - 1)))  # more are not faster here
         self.torch = torch
         self.name = name
         try:  # offline once downloaded

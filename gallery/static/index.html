@@ -62,7 +62,7 @@
       <button class="btn quiet only sideopen" id="sideOpen" type="button" title="Меню" aria-label="Меню"><svg class="icon" aria-hidden="true"><use href="#i-menu"/></svg></button>
       <div class="fieldbox search" role="search">
         <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
-        <input class="field" id="q" type="search" placeholder="Таг, папка или дума" aria-label="Търсене" aria-keyshortcuts="/" autocomplete="off" list="tagList">
+        <input class="field" id="q" type="search" placeholder="Опишете какво търсите, или напишете таг, папка, дума" aria-label="Търсене" aria-keyshortcuts="/" autocomplete="off" list="searchTags">
         <button class="btn quiet s only" id="qClear" type="button" title="Изчисти търсенето" aria-label="Изчисти търсенето" hidden><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
         <button class="btn quiet s only" id="qHelp" type="button" title="Как се търси (?)" aria-label="Как се търси"><svg class="icon" aria-hidden="true"><use href="#i-circle-question-mark"/></svg></button>
       </div>
@@ -78,6 +78,10 @@
       <select class="field" id="byTag" aria-label="Преглед по таг" title="Всички снимки с едно предложение наведнъж" hidden></select>
       <button class="btn primary" id="startReview" type="button" title="Снимка по снимка, само с клавишите" hidden><svg class="icon" aria-hidden="true"><use href="#i-list-checks"/></svg><span>Преглед един по един</span></button>
       <button class="btn quiet" id="selAll" type="button" title="Избери всички" aria-label="Избери всички"><svg class="icon" aria-hidden="true"><use href="#i-square"/></svg><span>Избери всички</span></button>
+      <div class="segment" id="searchMode" role="group" aria-label="Как се търси" hidden>
+        <button type="button" data-how="meaning" title="Най-близкото до описанието е първо, и с други думи или на друг език">По смисъл</button>
+        <button type="button" data-how="exact" title="Само снимките, които имат всички думи">Точни думи</button>
+      </div>
       <select class="field" id="sort" aria-label="Подредба">
         <option value="newest">Най-нови първо</option>
         <option value="oldest">Най-стари първо</option>
@@ -86,6 +90,7 @@
       </select>
     </div>
     <main id="scroll" tabindex="-1">
+      <div id="searchNotes" role="status"></div>
       <div class="grid" id="grid" role="list" aria-label="Снимки"></div>
       <div class="empty" id="empty" hidden></div>
       <div id="sentinel"></div>
@@ -224,6 +229,7 @@
       <button type="button" role="tab" id="tab_vocab" aria-controls="panel_vocab" data-tab="vocab">Речник</button>
       <button type="button" role="tab" id="tab_rules" aria-controls="panel_rules" data-tab="rules">Правила</button>
       <button type="button" role="tab" id="tab_text" aria-controls="panel_text" data-tab="text">Текст</button>
+      <button type="button" role="tab" id="tab_search" aria-controls="panel_search" data-tab="search">Търсене</button>
       <button type="button" role="tab" id="tab_data" aria-controls="panel_data" data-tab="data">Данни</button>
   </div>
   <div class="body" id="setBody">
@@ -264,12 +270,22 @@
       <div role="tabpanel" id="panel_text" aria-labelledby="tab_text" data-panel="text" hidden>
         <div id="ocrMissing" hidden></div>
         <label class="setting"><span class="name" id="l_ocr_enabled">Чети текста автоматично</span><span class="about" id="d_ocr_enabled">На български и английски, на този компютър. По-бавно е от останалото тагване.</span><input type="checkbox" id="s_ocr_enabled" aria-labelledby="l_ocr_enabled" aria-describedby="d_ocr_enabled"></label>
+        <div class="setting"><label class="name" for="s_ocr_reader">Четец</label><p class="about"><span id="readerInfo"></span></p><select class="field" id="s_ocr_reader"><option value="ppocr">По-точен (PP-OCR)</option><option value="tesseract">Tesseract</option></select></div>
         <div class="setting"><label class="name" for="s_ocr_scope">Кои снимки</label><p class="about">Всяка снимка се чете само веднъж.</p><select class="field" id="s_ocr_scope"><option value="tags">Документи, други и тагнати ръчно</option><option value="all">Всички снимки (бавно)</option></select></div>
         <div class="setting"><label class="name" for="s_ocr_tags">И снимките с тези тагове</label><p class="about">Няколко се разделят със запетая.</p><input class="field" type="text" id="s_ocr_tags" placeholder="документ, фактура, скрийншот" list="tagList"></div>
         <div id="ocrInfo"></div>
         <div class="setting"><label class="name" for="s_texts_dir">Папка за поправените текстове</label><p class="about"><span id="textsInfo"></span></p><input class="field" type="text" id="s_texts_dir" placeholder="по подразбиране: texts до базата"></div>
         <label class="setting"><span class="name" id="l_opus_enabled">"Провери с Opus"</span><span class="about" id="d_opus_enabled">Бутон в "Снимка и текст". Изпраща снимката и текста ѝ на Claude (Anthropic), извън този компютър, но само за документа, за който го натиснете. <span id="opusInfo"></span></span><input type="checkbox" id="s_opus_enabled" aria-labelledby="l_opus_enabled" aria-describedby="d_opus_enabled"></label>
         <details><summary>Как се пазят текстовете</summary><p>Проверените и поправените текстове се пазят като .md файлове в тази папка, а не до снимките. Подпапките повтарят пълния път до снимката. Такъв текст се предпочита пред прочетения автоматично и не се чете наново.</p><p>Отделни снимки може да прочетете и при изключено автоматично четене: изберете ги и натиснете "Разпознай текста", или отворете снимката.</p></details>
+      </div>
+      <div role="tabpanel" id="panel_search" aria-labelledby="tab_search" data-panel="search" hidden>
+        <label class="setting"><span class="name" id="l_meaning_enabled">Търсене по смисъл</span><span class="about" id="d_meaning_enabled">Намира снимки и документи и когато са описани с други думи или на друг език. Без него се търси само по думи. Всичко става на този компютър. Нищо не се изпраща.</span><input type="checkbox" id="s_meaning_enabled" aria-labelledby="l_meaning_enabled" aria-describedby="d_meaning_enabled"></label>
+        <h3>Модели</h3>
+        <ul class="lines" id="searchModels"></ul>
+        <div class="row" id="searchGet" hidden></div>
+        <h3>Подготовка</h3>
+        <p class="small" id="searchTexts" role="status"></p>
+        <div id="searchNoText" hidden></div>
       </div>
       <div role="tabpanel" id="panel_data" aria-labelledby="tab_data" data-panel="data" hidden>
         <h3>Резервни копия</h3>
@@ -293,15 +309,16 @@
   <div class="body cols">
     <section><h3>Търсене</h3>
       <dl>
-        <dt><code>бойлер вила</code></dt><dd>снимки и с двете думи</dd>
-        <dt><code>вила -баня</code></dt><dd>от вилата, но без баня</dd>
-        <dt><code>"стара къща"</code></dt><dd>цялата фраза</dd>
-        <dt><code>вилата</code></dt><dd>намира и таг "вила", и папка "Вила"</dd>
-        <dt><code>таг:вила</code></dt><dd>само в таговете</dd>
-        <dt><code>папка:вила</code></dt><dd>само в имената на папките</dd>
-        <dt><code>година:2023</code></dt><dd>по датата на снимката</dd>
+        <dt><code>договор за наем на гараж</code></dt><dd>описание: намира и текст с други думи</dd>
+        <dt><code>фактура за ток март 2023</code></dt><dd>дата, сума и номер се познават, както и да са написани</dd>
+        <dt><code>red car in the snow</code></dt><dd>снимки по това, което се вижда, и на английски</dd>
+        <dt><code>вила -баня</code></dt><dd>без снимките с дума "баня"</dd>
+        <dt><code>"стара къща"</code></dt><dd>само с цялата фраза</dd>
+        <dt><code>таг:вила</code></dt><dd>само с такъв таг</dd>
+        <dt><code>папка:вила</code></dt><dd>само от такава папка</dd>
+        <dt><code>година:2023</code></dt><dd>само от тази година</dd>
       </dl>
-      <p class="small muted">Търси се в таговете, в пътя до файла и в прочетения текст, от началото на думата. Главните букви нямат значение.</p>
+      <p class="small muted">Търси се в таговете, в пътя до файла, в прочетения текст и в самата снимка. Първо са сигурните резултати, после близките, а под всяка снимка пише защо е намерена. "Точни думи" показва само снимките, които имат всички думи.</p>
     </section>
     <section><h3>Тагове и предложения</h3>
       <dl>
@@ -357,6 +374,7 @@
 </dialog>
 
 <datalist id="tagList"></datalist>
+<datalist id="searchTags"></datalist>
 <noscript>Галерията работи с JavaScript. Включете го в браузъра.</noscript>
 </body>
 </html>

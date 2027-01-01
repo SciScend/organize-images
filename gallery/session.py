@@ -8,8 +8,10 @@ import time
 import traceback
 from pathlib import Path
 
-from . import backup, db, kinds, verify
+from . import backup, db, kinds, verify, words
 from .duplicates import Finder
+from .models import Models
+from .ranker import Ranker
 from .undo import Undo
 
 
@@ -28,6 +30,8 @@ class Session:
         self.opening: dict = {"state": "idle"}
         self.undo = Undo()
         self.finder = Finder(self.db_path, log)  # of files that are there twice; no reason to keep the program running
+        self.models = tagger.models if tagger is not None else Models(self.db_path.parent / "models")
+        self.ranker = Ranker(self.models)
         self.skipped: dict[str, int] = {}  # files the last scan did not take, by reason
         self.backup_error = ""      # why the copy at the start was not made, for the user
         self.scan_lock = threading.Lock()
@@ -181,6 +185,7 @@ class Session:
                 self._forget(conn, [path])
             if self.tagger is None or not self.tagger.ok:
                 kinds.classify(conn)  # nobody else will; the text that was read is enough for some
+            words.fill(conn)  # so that the first search does not wait for it, for example after an update of the program
             db.set_last_folders(conn, sorted({*there, *(a["path"] for a in absent if a["path"] in known)}))
             self._show(there, absent)
             self.opening = {**self.opening, "state": "ready"}
@@ -229,7 +234,7 @@ class Session:
     @property
     def busy(self) -> bool:
         return (self.opening["state"] == "scanning" or self.scan_lock.locked() or verify.running()
-                or (self.tagger is not None and self.tagger.busy))
+                or self.models.getting or (self.tagger is not None and self.tagger.busy))
 
     def window_opened(self) -> None:
         with self._windows_lock:

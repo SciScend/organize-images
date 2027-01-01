@@ -3,7 +3,8 @@
     uv run --no-project --with playwright python scripts/ui_check.py --out /tmp/ui
 
 It makes its own sample photos, tags, suggestions, texts, folders and copies in OUT/work, starts the
-gallery on them (with its own HOME and --data, so real data is never touched), goes to every screen and
+gallery on them (with its own HOME and --data, so real data is never touched, and with small stand-ins for
+the models of the search, scripts/fake_models.py), goes to every screen and
 state in six window sizes and both themes, and writes:
 
 - OUT/shots/<screen>-<size>-<theme>.jpg   what it looks like;
@@ -45,10 +46,10 @@ THEMES = ["light", "dark"]
 BOTH_AT = {"1440x900", "390x844"}  # a run of everything looks at the dark theme only here: the colors are the same in every size
 TEXT, EDGE = 4.5, 3.0  # the least contrast of texts and icons, and of field borders and focus (docs/ui-design.md)
 STATES_AT = "1440x900"  # here every kind of button is also measured under the pointer and with the focus
-TOUCHED = {"start-known", "start-choose-folder", "gallery", "gallery-side", "view-review", "view-review-by-tag", "select-one", "tags", "tags-picked",
-           "tag-photos", "viewer-many-tags", "text-to-check", "settings-suggestions", "settings-rules", "help-window"}  # enough for the size of every button
+TOUCHED = {"start-known", "start-choose-folder", "gallery", "search-groups", "search-no-models", "gallery-side", "view-review", "view-review-by-tag", "select-one", "tags", "tags-picked",
+           "tag-photos", "viewer-many-tags", "text-to-check", "settings-suggestions", "settings-rules", "settings-search", "help-window"}  # enough for the size of every button
 ZOOM = "720x450"       # what is left of 1440x900 when the browser is zoomed to 200%
-ZOOMED = {"start-known", "gallery", "gallery-side", "view-review", "view-review-by-tag", "select-all", "tags", "tags-picked", "tags-merge",
+ZOOMED = {"start-known", "gallery", "search-groups", "search-no-models", "gallery-side", "view-review", "view-review-by-tag", "select-all", "tags", "tags-picked", "tags-merge",
           "tag-photos", "viewer-long-text", "text-to-check", "settings-rules", "settings-data", "help-window"}
 BESIDE = 120           # px between two bars that run next to each other
 UNDER = 200            # px between two bars one under the other in the same column
@@ -66,11 +67,11 @@ def seed(work: Path) -> None:
     import sqlite3
     from datetime import datetime, timedelta
 
-    import numpy as np
     from PIL import Image, ImageDraw, ImageFont
 
     sys.path.insert(0, str(ROOT))
-    from gallery import db, ocr, server, verify
+    import fake_models
+    from gallery import autotag, db, meaning, ocr, server, verify
 
     rnd = random.Random(7)
     photos, data = work / "Снимки", work / "data"
@@ -202,9 +203,6 @@ def seed(work: Path) -> None:
         conn.executemany("UPDATE images SET kind = 'other' WHERE id = ?", [(ids["Плакат.jpg"],), (ids["Картичка.jpg"],)])
         conn.execute("UPDATE images SET kind_by = 'auto'")
         conn.execute("UPDATE images SET kind_by = 'manual' WHERE id = ?", (ids["Плакат.jpg"],))
-        for i in every:  # so that "similar" has what to compare
-            v = np.random.default_rng(i).normal(size=8).astype(np.float32)
-            conn.execute("INSERT OR REPLACE INTO embeddings SELECT id, 'sample', mtime, ? FROM images WHERE id = ?", ((v / np.linalg.norm(v)).tobytes(), i))
         for name, text in (("Договор наем Младост.jpg", long_text), ("Гаранция бойлер.jpg", short_text), ("Плакат.jpg", "")):
             conn.execute("INSERT INTO ocr(image_id, mtime, text, norm) SELECT id, mtime, ?, ? FROM images WHERE id = ?", (text, ocr.normalize(text), ids[name]))
         conn.executemany("INSERT INTO text_rules(words, tag) VALUES (?, ?)", [
@@ -217,6 +215,10 @@ def seed(work: Path) -> None:
         f.parent.mkdir(parents=True)
         f.write_text(f"---\nmethod: tesseract\nextracted_by: Opus-5.5\nreview: true\n---\n\n{body}\n", "utf-8")
     ocr.sync_files(conn)
+    text = fake_models.Text()
+    autotag.embed_pending(conn, fake_models.Look())
+    meaning.embed_texts(conn, text)
+    meaning.usual(conn, text)
     db.set_last_folders(conn, [str(photos / f) for f in FOLDERS])
 
     for i, path, mtime in conn.execute("SELECT id, path, mtime FROM images").fetchall():
@@ -469,7 +471,8 @@ class Walk:
         with self.p.expect_response(re.compile("/api/images")):
             self.p.fill("#q", words)
             self.p.press("#q", "Enter")
-        self.p.wait_for_selector("#grid .card, #empty:not([hidden])")
+        self.p.wait_for_function("""() => !document.querySelector('#grid').inert && !document.querySelector('#count').textContent.includes('Още се търси')
+            && document.querySelector('#grid .card, #empty:not([hidden])')""")
 
     def photo(self, words: str):
         self.search(words)
@@ -640,8 +643,120 @@ def gallery_long_search(w):
 @screen()
 def gallery_two_tags(w):
     w.go()
-    w.search("вила море")
+    w.search('таг:"вила" таг:"море"')
     w.side()
+
+
+# ---- search
+
+NONE_YET = [{"key": k, "name": n, "size": s, "state": "missing", "message": ""} for k, n, s in
+            (("text", "bge-m3", 585539515), ("english", "opus-mt-bg-en", 309681498), ("look", "SigLIP 2", 1500000000))]
+
+
+def models(w, models, download=None, done=9):
+    """The gallery with these models. The search by meaning is without them, so it is by words."""
+    w.change("/api/auto", lambda d: d.update(models=models, download=download))
+    w.change("/api/images", lambda d: d.update(without="model") if d.get("mode") == "meaning" else None)
+
+
+@screen()
+def search_groups(w):
+    w.go()
+    w.search("вила баня море")
+    w.p.wait_for_selector(".nearhead", state="attached")
+
+
+@screen()
+def search_beside(w):
+    def other(d):
+        for it in d["items"][-3:] if d.get("mode") == "meaning" else ():
+            it["why"] = {"how": "beside", "text": "", "marks": []}
+
+    w.change("/api/images", other)
+    search_groups(w)
+
+
+@screen()
+def search_words(w):
+    w.go()
+    w.search("фактура за ток от папка документи")
+
+
+@screen()
+def search_exact(w):
+    w.go()
+    w.search("фактура ток")
+    w.click('#searchMode [data-how="exact"]')
+    w.p.wait_for_selector("#sort:not([hidden])")
+
+
+@screen()
+def search_not_sure(w):
+    w.go()
+    w.search("застраховка баня планина покрив")
+    w.p.wait_for_selector("#searchNotes .note")
+
+
+@screen()
+def search_mistake(w):
+    w.go()
+    w.search("гаранцеонна карта за боилер")
+    w.p.wait_for_selector("#searchNotes .note")
+
+
+@screen()
+def search_loading(w):
+    w.change("/api/images", lambda d: d.update(without="loading") if d.get("mode") == "meaning" else None)
+    w.say("/api/search/ready", 200, {"without": "loading"})
+    w.go()
+    w.p.fill("#q", "фактура за ток")
+    w.p.wait_for_function("() => document.querySelector('#count').textContent.includes('Още се търси')")
+
+
+@screen()
+def search_preparing(w):
+    w.change("/api/images", lambda d: d.update(ready={"done": 481, "total": 1490}) if d.get("mode") == "meaning" else None)
+    w.change("/api/auto", lambda d: d.update(status={"state": "indexing", "done": 481, "total": 1490, "message": ""}, search={**d["search"], "texts": {"done": 481, "total": 1490}}))
+    w.go()
+    w.search("фактура за ток")
+
+
+@screen()
+def search_no_models(w):
+    models(w, NONE_YET)
+    w.go()
+    w.search("фактура за ток")
+    w.p.wait_for_selector("#searchNotes .btn")
+
+
+@screen()
+def search_download(w):
+    models(w, [{**m, "state": "loading"} for m in NONE_YET], {"done": 612_000_000, "total": 2_395_221_013})
+    w.go()
+    w.search("фактура за ток")
+    w.p.wait_for_selector("#searchNotes .progress")
+
+
+@screen()
+def search_model_error(w):
+    models(w, [{**NONE_YET[0], "state": "error", "message": "bge-m3 не може да се изтегли. Нужни са интернет и място на диска. (LocalEntryNotFoundError)"}, *NONE_YET[1:]])
+    w.go()
+    w.search("фактура за ток")
+    w.p.wait_for_selector("#searchNotes .note.warn")
+
+
+@screen()
+def search_select(w):
+    search_groups(w)
+    w.click("#selAll")
+    w.p.wait_for_selector("#bulk:not([hidden])")
+
+
+@screen()
+def search_opened(w):
+    w.go()
+    w.photo("rent of a flat")
+    w.p.wait_for_selector("#vText .piece")
 
 
 @screen()
@@ -775,7 +890,7 @@ def view_review_loading(w):
     w.go()
     w.view("review")
     w.hold("/api/images")
-    w.p.fill("#q", "Етикети")
+    w.p.select_option("#sort", "oldest")
     w.p.wait_for_selector(".skeleton")
     w.click("#startReview")  # nothing to open yet
 
@@ -1124,6 +1239,34 @@ def settings_text(w):
 
 
 @screen()
+def settings_text_download(w):
+    w.change("/api/auto", lambda d: d.update(download={"done": 7_300_000, "total": 17_936_302}))
+    settings_text(w)
+
+
+@screen()
+def settings_text_no_reader(w):
+    w.change("/api/auto", lambda d: d.update(ocr={**d["ocr"], "available": False, "reader": "", "tesseract": False,
+        "message": "Tesseract не е инсталиран. Инсталирайте го с: sudo apt install tesseract-ocr tesseract-ocr-bul"}))
+    w.go()
+    w.setting("text")
+
+
+@screen()
+def settings_search(w):
+    w.go()
+    w.setting("search")
+
+
+@screen()
+def settings_search_missing(w):
+    w.change("/api/auto", lambda d: d.update(models=[*NONE_YET[:2], {**NONE_YET[2], "state": "error", "message": "SigLIP 2 не може да се изтегли. Нужни са интернет и място на диска. (OSError)"}],
+                                             settings={**d["settings"], "ocr_enabled": "0"}, search={**d["search"], "texts": {"done": 12, "total": 1490}}))
+    w.go()
+    w.setting("search")
+
+
+@screen()
 def settings_data(w):
     w.go()
     w.setting("data")
@@ -1178,7 +1321,7 @@ def start_server(work: Path, name: str, port: int):
     env = {**os.environ, "HOME": str(work / "home"), "PYTHONUNBUFFERED": "1", "PYTHONDONTWRITEBYTECODE": "1"}
     env.pop("GALLERY_DATA", None)
     python = (work / "python").read_text()
-    server = subprocess.Popen([python, "-m", "gallery", "--data", str(data), "--port", str(port), "--no-browser", "--no-auto"],
+    server = subprocess.Popen([python, str(Path(__file__).resolve()), "--serve", "--data", str(data), "--port", str(port), "--no-browser", "--no-auto"],
                               cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     said = ""
     for line in server.stdout:
@@ -1187,6 +1330,17 @@ def start_server(work: Path, name: str, port: int):
             if "работи на" in line:
                 return server, m[0].rstrip("/")
     raise RuntimeError(f"The gallery did not start:\n{said}")
+
+
+def serve(args: list[str]) -> int:
+    """The gallery itself, but with the stand-ins for the models. Runs with the Python of the project."""
+    sys.path.insert(0, str(ROOT))
+    import fake_models
+    from gallery import models, session
+    from gallery.__main__ import main
+
+    session.Models = lambda folder: models.Models(folder, given=fake_models.given())
+    return main(args)
 
 
 def ask(url: str, body=None):
@@ -1411,4 +1565,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(serve(sys.argv[2:]) if sys.argv[1:2] == ["--serve"] else main())

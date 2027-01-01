@@ -18,7 +18,8 @@ from urllib.parse import parse_qs, urlparse
 
 from PIL import Image, ImageOps
 
-from . import __version__, autotag, backup, db, kinds, ocr, verify
+from . import __version__, autotag, backup, db, kinds, meaning, ocr, ranker, verify, words
+from .models import NAMES, SEARCH
 from .session import Session
 
 STATIC = Path(__file__).parent / "static"
@@ -378,23 +379,7 @@ def make_handler(db_path: Path, thumbs: Path, session: Session):
             conn = self._conn()
             try:
                 if url.path == "/api/images":
-                    news = session.finder.status["news"]  # read first: what is found meanwhile is new to the page
-                    found = db.search(
-                        conn,
-                        q=qs.get("q", ""),
-                        untagged=qs.get("untagged") == "1",
-                        review=qs.get("review") == "1",
-                        check_text=qs.get("check_text") == "1",
-                        duplicates=qs.get("duplicates") == "1",
-                        sort=qs.get("sort", "newest"),
-                        offset=self._number(qs.get("offset", 0), "номер"),
-                        limit=min(self._number(qs.get("limit", 200), "брой"), 1000),
-                        folder=session.scope,
-                        kind=kind,
-                        suggest=qs.get("suggest", ""),
-                        among=autotag.similar(conn, self._number(qs["like"], "номер на снимка"), session.scope, kind) if qs.get("like") else None,
-                    )
-                    return self._json({**found, "news": news})
+                    return self._json(self._images(conn, qs, kind))
                 if url.path == "/api/copies":
                     return self._json(db.copies_of(conn, self._number(qs.get("id"), "номер на снимка"), session.scope))
                 if url.path == "/api/tags":
@@ -420,13 +405,15 @@ def make_handler(db_path: Path, thumbs: Path, session: Session):
                     settings = db.get_settings(conn)
                     return self._json({"status": status, "settings": settings, "claude": verify.available()[0],
                                        "kind_dropped": int((conn.execute("SELECT value FROM settings WHERE key = 'by_kind_dropped'").fetchone() or ["0"])[0]),
-                                       "ocr": ocr.status(conn, settings, session.scope),
-                                       "duplicates": session.finder.status, "folders": session.folders})
+                                       "ocr": ocr.status(conn, settings, session.scope, session.models),
+                                       "duplicates": session.finder.status, "folders": session.folders,
+                                       "models": session.models.states(), "download": session.models.progress if session.models.getting else None,
+                                       "search": {"ready": session.models.loaded(*SEARCH), "texts": meaning.ready(conn)}})
                 if url.path == "/api/ocr/estimate":
                     # how many photos other OCR settings would read, before saving them
                     settings = {**db.get_settings(conn), "ocr_enabled": "1",
-                                **{k: qs[k] for k in ("ocr_scope", "ocr_tags") if k in qs}}
-                    return self._json(ocr.status(conn, settings, session.scope))
+                                **{k: qs[k] for k in ("ocr_scope", "ocr_tags", "ocr_reader") if k in qs}}
+                    return self._json(ocr.status(conn, settings, session.scope, session.models))
                 if parts[:2] == ["api", "text"] and len(parts) == 3 and parts[2].isdigit():
                     image_id = int(parts[2])
                     img = db.get_image(conn, image_id)
@@ -440,6 +427,32 @@ def make_handler(db_path: Path, thumbs: Path, session: Session):
             finally:
                 conn.close()
             self._error("Няма такъв адрес", HTTPStatus.NOT_FOUND)
+
+        def _images(self, conn, qs: dict, kind: str) -> dict:
+            news = session.finder.status["news"]  # read first: what is found meanwhile is new to the page
+            q, mode = qs.get("q", ""), qs.get("mode", "exact")
+            if mode not in ("exact", "meaning"):
+                raise Problem("Непознат начин на търсене")
+            view = {"untagged": qs.get("untagged") == "1", "review": qs.get("review") == "1", "check_text": qs.get("check_text") == "1",
+                    "folder": session.scope, "kind": kind, "suggest": qs.get("suggest", "")}
+            part = {"offset": self._number(qs.get("offset", 0), "номер"), "limit": min(self._number(qs.get("limit", 200), "брой"), 1000)}
+            description, filters = db.split_query(q)
+            if not any(map(str.isalnum, description)):
+                description = ""
+            if mode == "meaning" and description and qs.get("duplicates") != "1" and not qs.get("like"):  # these two have an order of their own
+                ranked, without = session.ranker.rank(conn, description, again=qs.get("again") == "1", name=qs.get("order", ""))
+                shown, sure = ranked.show(db.matching(conn, filters, **view))
+                found = db.search(conn, folder=session.scope, among=shown, **part)
+                why = ranker.reasons(conn, ranked, found["items"])
+                for item in found["items"]:
+                    item["why"] = why.get(item["id"])
+                asked = db.parse_query(q)
+                found.update({key: [f"{field}:{term}" if field else term for field, term in terms] for key, terms in zip(("include", "exclude"), asked)})
+                return {**found, "marks": db.marks([t for t in asked[0] if t[1] not in words.STOP] or asked[0]), "mode": mode, "sure": sure, "order": ranked.name,
+                        "without": without, "ready": meaning.ready(conn), "corrected": ranker.corrected(conn, ranked, shown), "news": news}
+            found = db.search(conn, q, **view, **part, duplicates=qs.get("duplicates") == "1", sort=qs.get("sort", "newest"),
+                              among=autotag.similar(conn, self._number(qs["like"], "номер на снимка"), session.scope, kind) if qs.get("like") else None)
+            return {**found, "mode": "exact" if description else "", "news": news}
 
         def _export(self, conn):
             data = backup.export(conn)
@@ -577,13 +590,25 @@ def make_handler(db_path: Path, thumbs: Path, session: Session):
                     stats["texts"] = ocr.sync_files(conn)
                     kick(full=True)
                     return self._json({"ok": True, "stats": stats})
+                if path == "/api/search/ready":  # somebody begins to type: the models are loaded meanwhile
+                    session.models.searching()
+                    return self._json({"ok": True, "without": session.ranker.without(conn)})
+                if path == "/api/models/download":
+                    settings = db.get_settings(conn)
+                    wanted = [*(SEARCH if settings["meaning_enabled"] == "1" else ()),
+                              *(["reader"] if settings["ocr_enabled"] == "1" and settings["ocr_reader"] == "ppocr" else ())]
+                    if "keys" in body:  # from the settings, where these may not be saved yet
+                        wanted = body["keys"]
+                        if not isinstance(wanted, list) or not set(map(str, wanted)) <= set(NAMES):
+                            raise Problem("Няма такъв модел")
+                    session.models.download(wanted, then=lambda: kick(full=True))
+                    return self._json({"ok": True, "models": session.models.states()})
                 if path == "/api/auto/run":
                     kick(full=True)
                     return self._json({"ok": True})
                 if path == "/api/ocr/run":
-                    ok, why = ocr.available()
-                    if not ok:
-                        return self._error(why)
+                    if not ocr.chosen(db.get_settings(conn), session.models):
+                        return self._error(ocr.available()[1])
                     if tagger is None or not tagger.ok:
                         return self._error("Фоновата обработка е изключена. Пуснете галерията без --no-auto.")
                     ocr.request(conn, self._ids(conn, body))

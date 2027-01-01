@@ -56,9 +56,10 @@ async function nextToReview() {
   state.viewIndex = i; state.guest = null; pick = 0; renderViewer();
 }
 let slow, shown = null;
+let showFound = false;  // the photo has just come, so its text is shown at the part that was found
 export function renderViewer() {
   const it = open(), img = $("vImg");
-  if (shown !== it.id) { shown = it.id; document.querySelector(".vpanel").scrollTop = 0; }
+  if (shown !== it.id) { shown = it.id; showFound = true; document.querySelector(".vpanel").scrollTop = 0; }
   if (img.dataset.of !== imageUrl(it)) {
     img.dataset.of = imageUrl(it); img.hidden = false;
     img.classList.add("turning"); img.src = imageUrl(it); resetZoom(); message();
@@ -228,10 +229,22 @@ function highlight(box, text) {
   box.append(...parts.map((part, i) => (i % 2 ? el("mark", {}, part) : part)));
   return parts.length > 1;
 }
+// Where in the text the search found something, in the units of a string of JavaScript; the server counts letters.
+function foundIn(it, text) {
+  if (!it.why?.at) return null;
+  const letters = [...text], [from, to] = it.why.at, start = letters.slice(0, from).join("").length;
+  return [start, start + letters.slice(from, to).join("").length];
+}
+function scrollToFound(top) {
+  if (!showFound) return;
+  showFound = false;
+  const panel = document.querySelector(".vpanel");
+  panel.scrollTop += top - panel.getBoundingClientRect().top - panel.clientHeight / 3;
+}
 const METHOD = { tesseract: "Tesseract", manual: "написан на ръка" };
 function origin(t) {
   const m = t.meta || {};
-  if (!t.file) return el("p", { className: "muted small" }, "Прочетен с Tesseract.");
+  if (!t.file) return el("p", { className: "muted small" }, `Прочетен с ${t.reader.startsWith("ppocr") ? "PP-OCR" : "Tesseract"}.`);
   const parts = [METHOD[m.method] || m.method || "от файл", m.extracted_by, m.edited === "true" && "поправен"].filter(Boolean).join(", ");
   return el("p", { className: "muted small", title: t.file }, parts[0].toUpperCase() + parts.slice(1), m.review === "true" && [". ", el("span", { className: "badge" }, "За проверка")]);
 }
@@ -262,7 +275,8 @@ export async function renderViewerText() {
     return;
   }
   const words = el("div", { className: "vtext" });
-  const found = highlight(words, t.text);
+  const [from, to] = foundIn(it, t.text) || [0, 0], piece = el("span", { className: it.why?.how === "meaning" ? "piece" : "" });
+  const found = [highlight(words, t.text.slice(0, from)), highlight(piece, t.text.slice(from, to)), words.append(piece) || highlight(words, t.text.slice(to))].some(Boolean) || to > 0;
   const copy = async () => { try { await navigator.clipboard.writeText(t.text); toast("Текстът е копиран"); } catch (e) { toast("Копирането не успя"); } };
   const body = el("div", { className: "stack" }, origin(t), words, el("div", { className: "row" },
     btn({ label: "Редактирай", icon: "pencil", small: true, title: "Снимката и текстът един до друг (D)", onclick: () => setDocMode(true) }),
@@ -270,6 +284,7 @@ export async function renderViewerText() {
   const d = el("details", { open: textOpen || found }, el("summary", {}, el("h3", {}, "Текст от снимката")), body);
   d.ontoggle = () => { textOpen = d.open; };
   box.replaceChildren(d);
+  if (to && d.open) scrollToFound(piece.getBoundingClientRect().top);
 }
 function renderEditor(box, it, t) {
   const same = edit.id === it.id && textDirty(), focused = document.activeElement === edit.box;
@@ -297,6 +312,8 @@ function renderEditor(box, it, t) {
       try { await api(`/api/text-previous/${it.id}`, {}); toast("Текстовете са разменени. Още едно натискане ги връща."); renderViewerText(); } catch (e) { fail(e); }
     } })));
   grow(area);
+  const found = foundIn(it, t.text);
+  if (found) scrollToFound(area.getBoundingClientRect().top + area.offsetHeight * found[0] / t.text.length);  // about there: a field does not say where its lines are
   if (focused) { area.focus({ preventScroll: true }); area.setSelectionRange(...at); }
 }
 // the field is as high as its text (field-sizing in gallery.css); this is for browsers that do not know it

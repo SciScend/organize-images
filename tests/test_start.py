@@ -550,7 +550,7 @@ class TaggerTest(Folders):
         self.know(self.a, self.b)
         started, seen = threading.Event(), []
 
-        def slow(conn, model, progress, stop, folder):
+        def slow(conn, model, progress, stop, folder, give_way):
             seen.append(folder)
             if folder == [str(self.a)]:
                 started.set()
@@ -559,7 +559,7 @@ class TaggerTest(Folders):
 
         with (mock.patch("gallery.ai.get_model", return_value=mock.Mock()), mock.patch("gallery.ai.available", return_value=(True, "")),
               mock.patch.object(autotag, "embed_pending", slow), mock.patch.object(autotag, "retag", return_value={"auto": 0, "text": 0, "file": 0}),
-              mock.patch.object(autotag, "pending", return_value=[]), mock.patch("gallery.kinds.classify")):
+              mock.patch.object(autotag, "pending", return_value=["a photo"]), mock.patch("gallery.kinds.classify")):
             tagger = autotag.AutoTagger(self.db, self.base)
             self.assertFalse(tagger.busy)
             tagger.start()

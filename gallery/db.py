@@ -14,7 +14,7 @@ from pathlib import Path
 
 from PIL import Image, UnidentifiedImageError
 
-VERSION = 3  # of the schema, kept in PRAGMA user_version; 0 is every database before it was counted
+VERSION = 4  # of the schema, kept in PRAGMA user_version; 0 is every database before it was counted
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".tif", ".tiff"}
 # files the user may miss in the gallery: a scan counts them, so that they do not just vanish
 OTHER_EXTS = {**dict.fromkeys((".heic", ".heif", ".avif", ".jxl", ".dng", ".cr2", ".cr3", ".nef", ".arw", ".raw"), "формат, който още не се чете"),
@@ -87,7 +87,9 @@ CREATE TABLE IF NOT EXISTS ocr (
     file_mtime REAL,  -- set when the text comes from a .md file (see ocr.py), which Tesseract never overwrites
     review   INTEGER NOT NULL DEFAULT 0,  -- the .md file asks for its text to be checked by hand
     tags     TEXT NOT NULL DEFAULT '',  -- tags chosen by who read the text, from the .md file
-    tags_by  TEXT  -- the model that chose them; NULL when the file has not been asked for tags yet
+    tags_by  TEXT,  -- the model that chose them; NULL when the file has not been asked for tags yet
+    reader   TEXT NOT NULL DEFAULT '',  -- who read the text: '' (before version 4), 'tesseract', 'ppocr-1' or 'file'
+    tried    TEXT NOT NULL DEFAULT ''   -- the reader of the last try, also when it failed and the old text stayed
 );
 -- photos the user asked to read, whatever the OCR settings
 CREATE TABLE IF NOT EXISTS ocr_requests (
@@ -108,6 +110,76 @@ CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+
+-- ---- for the search by meaning. All of this can be computed again from the tables above
+
+-- the words of the texts as stems (words.py); rowid is images.id. Only images with text that are not missing
+CREATE VIRTUAL TABLE IF NOT EXISTS words USING fts5(body, tokenize="unicode61 remove_diacritics 0 tokenchars './,:-'");
+CREATE VIRTUAL TABLE IF NOT EXISTS words_known USING fts5vocab(words, row);
+-- pieces of the texts with their vectors (meaning.py). They hold only while text_index names the model that is in use
+CREATE TABLE IF NOT EXISTS text_vectors (
+    image_id INTEGER NOT NULL REFERENCES images(id) ON DELETE CASCADE,
+    part     INTEGER NOT NULL,  -- 0, 1, 2, ...
+    start    INTEGER NOT NULL,  -- which characters of ocr.text are in the piece
+    stop     INTEGER NOT NULL,
+    vec      BLOB NOT NULL,     -- 1024 numbers float32, length 1
+    PRIMARY KEY (image_id, part)
+);
+-- how far every text is prepared; a text without a row waits
+CREATE TABLE IF NOT EXISTS text_index (
+    image_id INTEGER PRIMARY KEY REFERENCES images(id) ON DELETE CASCADE,
+    words    TEXT NOT NULL DEFAULT '',  -- version of the rules for the stems
+    vectors  TEXT NOT NULL DEFAULT ''   -- the model of the vectors of its pieces
+);
+-- vectors of short phrases that are always the same, computed once
+CREATE TABLE IF NOT EXISTS phrase_vectors (
+    text  TEXT NOT NULL,
+    model TEXT NOT NULL,
+    vec   BLOB NOT NULL,
+    PRIMARY KEY (text, model)
+);
+-- A mark for every part of the data. It is another one as soon as something in that part changes, whoever changed it,
+-- so what is kept in memory is never old. Random and not a counter: after going back to a copy a counter could reach the same number
+CREATE TABLE IF NOT EXISTS changed (
+    what TEXT PRIMARY KEY,
+    mark INTEGER NOT NULL
+) WITHOUT ROWID;
+INSERT OR IGNORE INTO changed VALUES ('images', random()), ('tags', random()), ('texts', random()), ('looks', random());
+
+CREATE TRIGGER IF NOT EXISTS text_new AFTER INSERT ON ocr BEGIN
+    DELETE FROM text_index WHERE image_id = new.image_id;
+    UPDATE changed SET mark = random() WHERE what = 'texts';
+END;
+CREATE TRIGGER IF NOT EXISTS text_other AFTER UPDATE OF text ON ocr WHEN new.text IS NOT old.text BEGIN
+    DELETE FROM text_index WHERE image_id = new.image_id;
+    UPDATE changed SET mark = random() WHERE what = 'texts';
+END;
+CREATE TRIGGER IF NOT EXISTS text_gone AFTER DELETE ON ocr BEGIN
+    DELETE FROM text_index WHERE image_id = old.image_id;
+    DELETE FROM text_vectors WHERE image_id = old.image_id;
+    DELETE FROM words WHERE rowid = old.image_id;
+    UPDATE changed SET mark = random() WHERE what = 'texts';
+END;
+-- a missing image (a disk that is not connected) does not count for how rare a word is; its vectors wait for it to come back
+CREATE TRIGGER IF NOT EXISTS image_away AFTER UPDATE OF missing ON images WHEN new.missing IS NOT old.missing BEGIN
+    DELETE FROM words WHERE rowid = new.id;
+    UPDATE text_index SET words = '' WHERE image_id = new.id;
+END;
+CREATE TRIGGER IF NOT EXISTS index_new   AFTER INSERT ON text_index BEGIN UPDATE changed SET mark = random() WHERE what = 'texts'; END;
+CREATE TRIGGER IF NOT EXISTS index_other AFTER UPDATE ON text_index BEGIN UPDATE changed SET mark = random() WHERE what = 'texts'; END;
+CREATE TRIGGER IF NOT EXISTS look_new    AFTER INSERT ON embeddings BEGIN UPDATE changed SET mark = random() WHERE what = 'looks'; END;
+CREATE TRIGGER IF NOT EXISTS look_other  AFTER UPDATE ON embeddings BEGIN UPDATE changed SET mark = random() WHERE what = 'looks'; END;
+CREATE TRIGGER IF NOT EXISTS look_gone   AFTER DELETE ON embeddings BEGIN UPDATE changed SET mark = random() WHERE what = 'looks'; END;
+CREATE TRIGGER IF NOT EXISTS tag_new     AFTER INSERT ON image_tags BEGIN UPDATE changed SET mark = random() WHERE what = 'tags'; END;
+CREATE TRIGGER IF NOT EXISTS tag_gone    AFTER DELETE ON image_tags BEGIN UPDATE changed SET mark = random() WHERE what = 'tags'; END;
+CREATE TRIGGER IF NOT EXISTS tag_moved   AFTER UPDATE OF image_id, tag_id ON image_tags BEGIN UPDATE changed SET mark = random() WHERE what = 'tags'; END;
+CREATE TRIGGER IF NOT EXISTS tag_named   AFTER UPDATE OF name ON tags BEGIN UPDATE changed SET mark = random() WHERE what = 'tags'; END;
+CREATE TRIGGER IF NOT EXISTS image_new   AFTER INSERT ON images BEGIN UPDATE changed SET mark = random() WHERE what = 'images'; END;
+CREATE TRIGGER IF NOT EXISTS image_gone  AFTER DELETE ON images BEGIN UPDATE changed SET mark = random() WHERE what = 'images'; END;
+CREATE TRIGGER IF NOT EXISTS image_other AFTER UPDATE OF path, missing, kind, taken, mtime ON images
+    WHEN new.path IS NOT old.path OR new.missing IS NOT old.missing OR new.kind IS NOT old.kind OR new.taken IS NOT old.taken OR new.mtime IS NOT old.mtime BEGIN
+    UPDATE changed SET mark = random() WHERE what = 'images';
+END;
 """
 
 # source of a tag on a photo: 'manual' (set or confirmed by the user),
@@ -191,6 +263,9 @@ def _migrate(conn: sqlite3.Connection) -> None:
     if "tags_by" not in cols:
         conn.execute("ALTER TABLE ocr ADD COLUMN tags TEXT NOT NULL DEFAULT ''")
         conn.execute("ALTER TABLE ocr ADD COLUMN tags_by TEXT")
+    if "reader" not in cols:
+        conn.execute("ALTER TABLE ocr ADD COLUMN reader TEXT NOT NULL DEFAULT ''")
+        conn.execute("ALTER TABLE ocr ADD COLUMN tried TEXT NOT NULL DEFAULT ''")
     if not conn.execute("SELECT 1 FROM settings WHERE key = 'vocab_seeded'").fetchone():
         from .vocabulary import DEFAULT_VOCAB
 
@@ -223,10 +298,12 @@ DEFAULT_SETTINGS = {
     "folder_enabled": "1",
     "by_kind_enabled": "1",      # documents learn from text only, photos from their looks only, other images from both
     "ocr_enabled": "0",          # reading text is slower, so the user switches it on
+    "ocr_reader": "ppocr",       # 'ppocr', when its files are on this computer (reader.py), or 'tesseract'
     "ocr_scope": "tags",         # 'tags': only photos with one of ocr_tags; 'all'
     "ocr_tags": "документ, фактура, скрийншот",
     "text_learn_enabled": "1",
     "text_learn_confidence": "0.5",  # 1.0 = as close to the examples as they are to each other
+    "meaning_enabled": "1",      # search by meaning, when its models are on this computer
     "opus_enabled": "0",         # "Провери с Opus" sends a photo and its text out of this computer
     "texts_dir": "",             # folder of the .md text files; "" = texts/ next to the database
 }
@@ -250,6 +327,8 @@ def _check_setting(key: str, value: str) -> bool:
         return value in ("0", "1")
     if key == "ocr_scope":
         return value in ("tags", "all")
+    if key == "ocr_reader":
+        return value in ("ppocr", "tesseract")
     if key == "texts_dir":
         return not value.strip() or Path(value.strip()).expanduser().is_absolute()
     return True
@@ -528,14 +607,14 @@ def tags_for(conn: sqlite3.Connection, image_ids: list[int]) -> dict[int, dict]:
 # ---------------------------------------------------------------- search
 
 FIELDS = ("таг", "папка", "година")
+_TERM = re.compile(rf'(-?)(?:({"|".join(FIELDS)}):)?(?:"([^"]+)"|([^\s,]+))', re.I)
 
 
 def parse_query(q: str) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
     """Return (include, exclude), each a list of (field, term). The field is '' for a plain term.
     Supports "quoted phrases", -negation and таг:, папка:, година: before a term."""
     include, exclude = [], []
-    fields = "|".join(FIELDS)
-    for m in re.finditer(rf'(-?)(?:({fields}):)?(?:"([^"]+)"|([^\s,]+))', q, re.I):
+    for m in _TERM.finditer(q):
         term = normalize_tag(m.group(3) or m.group(4) or "")
         if not term or term == "-":
             continue
@@ -589,28 +668,30 @@ def term_pattern(term: str, letter: str = _LETTER) -> str:
     return f"{start}(?:{'|'.join(forms)})"
 
 
+def sure_part(term: str) -> str:
+    """What every form of a searched term has. A plain search for it is fast and leaves few texts for the expression."""
+    stem, soft = _search_stem(term)
+    return (stem[:-1] if soft else stem).split()[0] if re.match(_LETTER, term) else term.split()[0]
+
+
 def term_matches_tag(term: str, tag: str) -> bool:
     return re.search(term_pattern(term), tag) is not None
 
 
-def search(
-    conn: sqlite3.Connection,
-    q: str = "",
-    untagged: bool = False,
-    review: bool = False,
-    check_text: bool = False,
-    duplicates: bool = False,
-    sort: str = "newest",
-    offset: int = 0,
-    limit: int = 200,
-    folder: Folder = "",
-    kind: str = "",
-    suggest: str = "",
-    among: list[int] | None = None,
-) -> dict:
-    """duplicates: only the files that are there more than once, the copies of one next to each other.
-    suggest: only the photos for which this tag is suggested and not answered yet.
-    among: only these photos, in this order."""
+def split_query(q: str) -> tuple[str, str]:
+    """(what is described in plain words, the filters: phrases, -words and таг:, папка:, година:). The description is what
+    is left of the text as it was written, because in "3 268,00" the comma says something."""
+    description, filters, end = "", [], 0
+    for m in _TERM.finditer(q):
+        if m[1] or m[2] or m[3]:
+            description, end = f"{description}{q[end:m.start()]} ", m.end()
+            filters.append(m[0])
+    return " ".join((description + q[end:]).split()), " ".join(filters)
+
+
+def _conditions(conn: sqlite3.Connection, q: str, untagged: bool = False, review: bool = False, check_text: bool = False,
+                folder: Folder = "", kind: str = "", suggest: str = "") -> tuple[list[str], list]:
+    """SQL for the photos (`i`) that a search and the chosen view leave, and its parameters."""
     include, exclude = parse_query(q)
     all_tags = conn.execute("SELECT id, name FROM tags").fetchall()
 
@@ -630,9 +711,7 @@ def search(
             if ids:
                 clauses.append(f"i.id IN (SELECT image_id FROM image_tags WHERE tag_id IN ({','.join(ids)}))")
         if field != "таг":
-            # a plain search for the part that every form shares is fast and leaves few texts for the expression
-            stem, soft = _search_stem(term)
-            part = (stem[:-1] if soft else stem).split()[0] if re.match(_LETTER, term) else term.split()[0]
+            part = sure_part(term)
             if not paths:
                 paths.extend((r[0], r[1].lower()) for r in conn.execute(f"SELECT i.id, i.path FROM images i WHERE i.missing = 0 AND {here}", _shown(folder, kind)[1]))
             hits = [i for i, path in paths if part in path and found(os.path.dirname(path) if field else path)]
@@ -656,7 +735,35 @@ def search(
         params.append(suggest)
     if check_text:
         where.append("i.id IN (SELECT image_id FROM ocr WHERE review = 1)")
+    return where, params
 
+
+def matching(conn: sqlite3.Connection, q: str = "", **view) -> set[int]:
+    """The photos that a search would show, in no order. view: as for search()."""
+    where, params = _conditions(conn, q, **view)
+    return {r[0] for r in conn.execute(f"SELECT i.id FROM images i WHERE {' AND '.join(where)}", params)}
+
+
+def search(
+    conn: sqlite3.Connection,
+    q: str = "",
+    untagged: bool = False,
+    review: bool = False,
+    check_text: bool = False,
+    duplicates: bool = False,
+    sort: str = "newest",
+    offset: int = 0,
+    limit: int = 200,
+    folder: Folder = "",
+    kind: str = "",
+    suggest: str = "",
+    among: list[int] | None = None,
+) -> dict:
+    """duplicates: only the files that are there more than once, the copies of one next to each other.
+    suggest: only the photos for which this tag is suggested and not answered yet.
+    among: only these photos, in this order."""
+    include, exclude = parse_query(q)
+    where, params = _conditions(conn, q, untagged, review, check_text, folder, kind, suggest)
     date = "COALESCE(i.taken, datetime(i.mtime, 'unixepoch'))"
     order, first = {
         "newest": (f"{date} DESC, i.path", f"MAX({date}) OVER same DESC"),
@@ -666,22 +773,23 @@ def search(
     if duplicates:  # the copies stand where the first one of them would
         where.append("d.id IS NOT NULL")
         order = f"{first.replace('same', '(PARTITION BY d.hash)')}, d.hash, {order}"
-    order_params = []
-    if among is not None:
-        where.append("i.id IN (SELECT value FROM json_each(?))")
-        params.append(json.dumps(among))
-        order, order_params = "(SELECT key FROM json_each(?) WHERE value = i.id)", [json.dumps(among)]
+    images, first_params = "images i", []
+    if among is not None:  # CROSS: the list is gone through once, and not again for every photo
+        images, first_params, order = "json_each(?) f CROSS JOIN images i ON i.id = f.value", [json.dumps(among)], "f.key"
 
     copies, copies_params = _copies(folder)
-    source = f"FROM images i LEFT JOIN ({copies}) d ON d.id = i.id WHERE {' AND '.join(where)}"
-    params = [*copies_params, *params]
+    source = f"FROM {images} LEFT JOIN ({copies}) d ON d.id = i.id WHERE {' AND '.join(where)}"
+    params = [*first_params, *copies_params, *params]
     total = conn.execute(f"SELECT COUNT(*) {source}", params).fetchone()[0]
     rows = conn.execute(f"SELECT {_ITEM} {source} ORDER BY {order} LIMIT ? OFFSET ?",
-                        [*params, *order_params, int(limit), int(offset)]).fetchall()
-    # what the page marks in the text of a photo; \\p{L} is JavaScript for any letter
-    marks = [term_pattern(term, r"\p{L}") for field, term in include if not field and len(term) > 1]
+                        [*params, int(limit), int(offset)]).fetchall()
     shown = lambda terms: [f"{field}:{term}" if field else term for field, term in terms]
-    return {"total": total, "items": _items(conn, rows), "include": shown(include), "exclude": shown(exclude), "marks": marks}
+    return {"total": total, "items": _items(conn, rows), "include": shown(include), "exclude": shown(exclude), "marks": marks(include)}
+
+
+def marks(include: list[tuple[str, str]]) -> list[str]:
+    """What the page marks in the text of a photo; \\p{L} is JavaScript for any letter."""
+    return [term_pattern(term, r"\p{L}") for field, term in include if not field and len(term) > 1]
 
 
 _ITEM = "i.id, i.path, i.name, i.width, i.height, i.taken, i.rotation, i.mtime, i.kind, i.kind_by, d.n AS copies"

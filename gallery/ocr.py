@@ -1,4 +1,4 @@
-"""Text recognition (OCR) with Tesseract. Optional and off by default.
+"""Text recognition (OCR) with PP-OCR (reader.py) or Tesseract. Optional and off by default.
 
 When switched on, the text of document photos is read once and stored. Search
 then also finds words from that text. Two things tag photos by their text
@@ -10,13 +10,14 @@ then also finds words from that text. Two things tag photos by their text
 
 Photos can also be read on request, one by one. Text checked by other means
 (Claude, or corrected by hand in the viewer) lives in .md files and wins over
-Tesseract; see "text files" below.
+both readers; see "text files" below.
 """
 
 from __future__ import annotations
 
 import functools
 import io
+import logging
 import math
 import os
 import re
@@ -31,7 +32,7 @@ from pathlib import Path
 
 from PIL import Image, ImageOps, UnidentifiedImageError
 
-from . import db
+from . import db, reader
 
 LANGS = "bul+eng"
 MAX_SIDE = 2000   # longer side in pixels; ~1 s per photo, larger is 3x slower for little gain
@@ -58,8 +59,16 @@ def available() -> tuple[bool, str]:
     return True, ""
 
 
+def chosen(settings: dict, models=None) -> str:
+    """Who reads now: PP-OCR when the user wants it and its files are there (models: see models.py), else Tesseract
+    when it is installed, else ""."""
+    if settings["ocr_reader"] == "ppocr" and models is not None and models.there("reader") and not models.broken("reader"):
+        return reader.NAME
+    return "tesseract" if available()[0] else ""
+
+
 def read_text(path: str, rotation: int = 0) -> str:
-    """Recognise the text of one photo. Returns "" when there is none or it fails.
+    """Recognise the text of one photo with Tesseract. Returns "" when there is none or it fails.
 
     Tesseract also finds text that lies sideways or upside down (--psm 1)."""
     try:
@@ -130,29 +139,26 @@ def _scope_sql(settings: dict) -> tuple[str, list]:
     )
 
 
-def pending(conn: sqlite3.Connection, settings: dict | None = None, limit: int = -1, folder: db.Folder = "") -> list[sqlite3.Row]:
-    """Photos to read: in scope or requested by hand, and not read since they last changed.
-    Photos whose text comes from a text file are never read again."""
-    scope, params = _scope_sql(settings or db.get_settings(conn))
-    here, where = db.in_folder(folder)
-    return conn.execute(
-        "SELECT i.id, i.path, i.mtime, i.rotation FROM images i LEFT JOIN ocr o ON o.image_id = i.id "
-        f"WHERE i.missing = 0 AND {here} AND o.file_mtime IS NULL AND (i.id IN (SELECT image_id FROM ocr_requests) "
-        f"OR (({scope}) AND (o.image_id IS NULL OR o.mtime != i.mtime))) "
-        "ORDER BY i.id LIMIT ?",
-        [*where, *params, limit],
-    ).fetchall()
-
-
-def count_pending(conn: sqlite3.Connection, settings: dict, folder: db.Folder = "") -> int:
+def _waiting(settings: dict, folder: db.Folder, by: str) -> tuple[str, list]:
+    """SQL for the photos to read: in scope or requested by hand, and not read since they last changed.
+    PP-OCR (by) reads also what Tesseract has read before. Photos whose text comes from a text file are never read again."""
     scope, params = _scope_sql(settings)
     here, where = db.in_folder(folder)
-    return conn.execute(
-        "SELECT COUNT(*) FROM images i LEFT JOIN ocr o ON o.image_id = i.id "
-        f"WHERE i.missing = 0 AND {here} AND o.file_mtime IS NULL AND (i.id IN (SELECT image_id FROM ocr_requests) "
-        f"OR (({scope}) AND (o.image_id IS NULL OR o.mtime != i.mtime)))",
-        [*where, *params],
-    ).fetchone()[0]
+    again = "o.image_id IS NOT NULL AND o.tried != ?" if settings["ocr_enabled"] == "1" and by == reader.NAME else "0"
+    return ("FROM images i LEFT JOIN ocr o ON o.image_id = i.id "
+            f"WHERE i.missing = 0 AND {here} AND o.file_mtime IS NULL AND (i.id IN (SELECT image_id FROM ocr_requests) "
+            f"OR (({scope}) AND (o.image_id IS NULL OR o.mtime != i.mtime)) OR ({again}))", [*where, *params, *([by] if again != "0" else [])])
+
+
+def pending(conn: sqlite3.Connection, settings: dict | None = None, limit: int = -1, folder: db.Folder = "", by: str = "tesseract") -> list[sqlite3.Row]:
+    """The photos that `by` has to read."""
+    waiting, params = _waiting(settings or db.get_settings(conn), folder, by)
+    return conn.execute(f"SELECT i.id, i.path, i.mtime, i.rotation {waiting} ORDER BY i.id LIMIT ?", [*params, limit]).fetchall()
+
+
+def count_pending(conn: sqlite3.Connection, settings: dict, folder: db.Folder = "", by: str = "tesseract") -> int:
+    waiting, params = _waiting(settings, folder, by)
+    return conn.execute(f"SELECT COUNT(*) {waiting}", params).fetchone()[0]
 
 
 def request(conn: sqlite3.Connection, image_ids: list[int]) -> None:
@@ -161,16 +167,18 @@ def request(conn: sqlite3.Connection, image_ids: list[int]) -> None:
         conn.executemany("INSERT OR IGNORE INTO ocr_requests(image_id) VALUES (?)", [(int(i),) for i in image_ids])
 
 
-def status(conn: sqlite3.Connection, settings: dict | None = None, folder: db.Folder = "") -> dict:
-    ok, why = available()
+def status(conn: sqlite3.Connection, settings: dict | None = None, folder: db.Folder = "", models=None) -> dict:
     settings = settings or db.get_settings(conn)
-    n = count_pending(conn, settings, folder)
+    by = chosen(settings, models)
+    n = count_pending(conn, settings, folder, by)
     return {
-        "available": ok,
-        "message": why,
+        "available": bool(by),
+        "reader": by,
+        "tesseract": available()[0],
+        "message": "" if by else available()[1],
         "read": conn.execute("SELECT COUNT(*) FROM ocr WHERE text != ''").fetchone()[0],
         "pending": n,
-        "minutes": round(n * SECONDS_PER_PHOTO / 60, 1),
+        "minutes": round(n * (reader.SECONDS_PER_PAGE if by == reader.NAME else SECONDS_PER_PHOTO) / 60, 1),
         "files": conn.execute("SELECT COUNT(*) FROM ocr WHERE file_mtime IS NOT NULL").fetchone()[0],
         "texts_dir": str(texts_root(conn)),
     }
@@ -183,18 +191,18 @@ def text_of(conn: sqlite3.Connection, image_id: int) -> dict:
         if f.is_file():
             _load_file(conn, img, f)
             meta, body = parse_md(f.read_text("utf-8"))
-            return {"text": body, "queued": False, "file": str(f), "meta": meta}
-    row = conn.execute("SELECT text FROM ocr WHERE image_id = ?", (image_id,)).fetchone()
+            return {"text": body, "queued": False, "file": str(f), "meta": meta, "reader": "file"}
+    row = conn.execute("SELECT text, reader FROM ocr WHERE image_id = ?", (image_id,)).fetchone()
     queued = conn.execute("SELECT 1 FROM ocr_requests WHERE image_id = ?", (image_id,)).fetchone()
-    return {"text": row[0] if row else None, "queued": bool(queued), "file": None, "meta": {}}
+    return {"text": row[0] if row else None, "queued": bool(queued), "file": None, "meta": {}, "reader": row[1] if row else ""}
 
 
 # ---------------------------------------------------------------- text files
 #
-# Text checked outside Tesseract (by Claude, or corrected in the viewer) is kept
+# Text checked outside the readers (by Claude, or corrected in the viewer) is kept
 # in .md files under a folder the user chooses, never next to the photos. The
 # folder mirrors the photo's full path: /a/b/IMG_1.jpg -> <texts>/a/b/IMG_1.md.
-# Such text wins: it is what search and the text tags use, and Tesseract never
+# Such text wins: it is what search and the text tags use, and no reader ever
 # reads that photo again.
 #
 # A model that read the document can leave tags there too, "tags: a, b" and
@@ -282,7 +290,10 @@ def _load_file(conn: sqlite3.Connection, img, f: Path) -> bool:
     meta, body = parse_md(f.read_text("utf-8"))
     with conn:
         conn.execute(
-            "INSERT OR REPLACE INTO ocr(image_id, mtime, text, norm, file_mtime, review, tags, tags_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            # not OR REPLACE: a text that is the same as before keeps what was computed from it
+            "INSERT INTO ocr(image_id, mtime, text, norm, file_mtime, review, tags, tags_by, reader) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'file') "
+            "ON CONFLICT(image_id) DO UPDATE SET (mtime, text, norm, file_mtime, review, tags, tags_by, reader) = "
+            "(excluded.mtime, excluded.text, excluded.norm, excluded.file_mtime, excluded.review, excluded.tags, excluded.tags_by, excluded.reader)",
             (img["id"], img["mtime"], body, normalize(body), mtime, meta.get("review", "").lower() == "true",
              ", ".join(db.split_tags(meta.get("tags", ""))), meta.get("tags_by", "")),
         )
@@ -292,7 +303,7 @@ def _load_file(conn: sqlite3.Connection, img, f: Path) -> bool:
 
 def sync_files(conn: sqlite3.Connection) -> int:
     """Take new and changed .md files into the database. Text of a file that is
-    gone is dropped, so Tesseract reads that photo again. Returns the changes."""
+    gone is dropped, so that photo is read again. Returns the changes."""
     root = texts_root(conn)
     changed = 0
     for img in conn.execute("SELECT id, path, mtime FROM images WHERE missing = 0").fetchall():
@@ -310,9 +321,13 @@ def sync_files(conn: sqlite3.Connection) -> int:
     return changed + len(gone)
 
 
-def run_pending(conn, progress=None, stop: threading.Event | None = None, folder: db.Folder = "") -> int:
+def run_pending(conn, progress=None, stop: threading.Event | None = None, folder: db.Folder = "", models=None, give_way=lambda: None) -> int:
     """Read all pending photos. Settings are re-checked as results come in, so
     switching OCR off stops the run. Returns how many were read."""
+    if chosen(db.get_settings(conn), models) == reader.NAME:
+        done = _run_pages(conn, progress, stop, folder, models, give_way)
+        if chosen(db.get_settings(conn), models) != "tesseract" or stop is not None and stop.is_set():
+            return done
     done = 0
     with ThreadPoolExecutor(max_workers=WORKERS) as pool:
         # all photos are queued at once so that one slow page never idles the workers
@@ -340,11 +355,63 @@ def run_pending(conn, progress=None, stop: threading.Event | None = None, folder
     return done
 
 
-def _save(conn, results: list[tuple[sqlite3.Row, str]]) -> int:
+def _run_pages(conn, progress, stop, folder: db.Folder, models, give_way) -> int:
+    """With PP-OCR, one page after the other: it takes several threads itself. It may take hours, so every page is looked at
+    again before it is read: the user may have turned it or corrected its text."""
+    done, skipped = 0, set()
+    try:
+        with models.use("reader") as pages:
+            while rows := [r for r in pending(conn, folder=folder, by=reader.NAME) if r["id"] not in skipped]:
+                for n, r in enumerate(rows):
+                    give_way()
+                    if stop is not None and stop.is_set() or chosen(settings := db.get_settings(conn), models) != reader.NAME:
+                        return done
+                    if progress:
+                        progress(done, done + len(rows) - n)
+                    now = conn.execute("SELECT i.id, i.path, i.mtime, i.rotation, o.file_mtime FROM images i LEFT JOIN ocr o ON o.image_id = i.id "
+                                       "WHERE i.id = ? AND i.missing = 0", (r["id"],)).fetchone()
+                    if now is None or now["file_mtime"] is not None:
+                        continue
+                    r = now
+                    if not os.path.exists(r["path"]):  # the disk is out: another time
+                        skipped.add(r["id"])
+                        continue
+                    if settings["ocr_enabled"] != "1" and not conn.execute("SELECT 1 FROM ocr_requests WHERE image_id = ?", (r["id"],)).fetchone():
+                        break  # it was switched off meanwhile
+                    try:
+                        _save(conn, [(r, pages.read(r["path"], r["rotation"]))], reader.NAME)
+                    except Exception:
+                        logging.getLogger(__name__).warning("could not read %s", r["path"], exc_info=True)
+                        _not_read(conn, r)
+                    done += 1
+    except Exception as e:  # the reader itself does not work: it is now `broken`, and Tesseract goes on
+        if not models.broken("reader"):
+            raise
+        logging.getLogger(__name__).warning("PP-OCR: %s", e)
+    return done
+
+
+def _not_read(conn, r: sqlite3.Row) -> None:
+    """PP-OCR gave up on this photo. An old text stays, and without one Tesseract may try."""
+    if conn.execute("SELECT 1 FROM ocr WHERE image_id = ? AND text != ''", (r["id"],)).fetchone():
+        with conn:
+            conn.execute("UPDATE ocr SET (mtime, tried) = (?, ?) WHERE image_id = ? AND file_mtime IS NULL", (r["mtime"], reader.NAME, r["id"]))
+            conn.execute("DELETE FROM ocr_requests WHERE image_id = ?", (r["id"],))
+    else:
+        _save(conn, [(r, read_text(r["path"], r["rotation"]) if available()[0] else "")], "tesseract", tried=reader.NAME)
+
+
+def _save(conn, results: list[tuple[sqlite3.Row, str]], by: str = "tesseract", tried: str = "") -> int:
+    """A photo that was turned while it was read keeps waiting, and a text that came from a file meanwhile stays."""
     with conn:
+        conn.execute("BEGIN IMMEDIATE")
+        now = db.rotations(conn, [r["id"] for r, _ in results])
+        results = [(r, t) for r, t in results if now.get(r["id"]) == r["rotation"]]
         conn.executemany(
-            "INSERT OR REPLACE INTO ocr(image_id, mtime, text, norm) VALUES (?, ?, ?, ?)",
-            [(r["id"], r["mtime"], t, normalize(t)) for r, t in results],
+            "INSERT INTO ocr(image_id, mtime, text, norm, reader, tried) VALUES (?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(image_id) DO UPDATE SET (mtime, text, norm, file_mtime, review, tags, tags_by, reader, tried) = "
+            "(excluded.mtime, excluded.text, excluded.norm, NULL, 0, '', NULL, excluded.reader, excluded.tried) WHERE ocr.file_mtime IS NULL",
+            [(r["id"], r["mtime"], t, normalize(t), by, tried or by) for r, t in results],
         )
         conn.executemany("DELETE FROM ocr_requests WHERE image_id = ?", [(r["id"],) for r, _ in results])
     return len(results)

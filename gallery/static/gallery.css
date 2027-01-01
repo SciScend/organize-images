@@ -97,6 +97,15 @@ main, .scroller { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: var(
 .card .copies { position: absolute; right: 5px; bottom: 5px; display: flex; align-items: center; gap: 4px; padding: 2px 7px; border-radius: var(--r-s); background: var(--panel); color: var(--ink); font-size: var(--t-xs); line-height: 1.4; white-space: nowrap; box-shadow: var(--shadow-1); pointer-events: none; }
 .card .meta { padding-top: 7px; }
 .card .fname { font-size: var(--t-xs); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* why a search found it: at most two lines */
+.card .found { margin-top: 2px; font-size: var(--t-xs); line-height: 1.35; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.nearhead { display: flex; align-items: center; gap: var(--s3); margin-bottom: var(--s4); }
+.nearhead::after { content: ""; flex: 1; border-top: 1px solid var(--line); }
+.nearhead h2 { font-size: var(--t-m); }
+#searchNotes { display: grid; gap: var(--s2); }
+#searchNotes:not(:empty) { margin-bottom: var(--s4); }
+#searchNotes .btn { flex: none; }
+#searchNotes .progress { display: block; margin-top: 6px; }
 .card .tags { margin-top: 5px; gap: 4px; }
 .card .tag { font-size: var(--t-xs); }
 .card .rest { min-height: 24px; border: 0; background: none; color: var(--muted); font-size: var(--t-xs); cursor: pointer; padding: 0 5px; border-radius: var(--r-s); }
@@ -218,7 +227,8 @@ main, .scroller { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: var(
 .vcopies li button:hover { background: var(--control-hover); }
 .titles #likeStop { align-self: center; margin-left: calc(-1 * var(--s2)); flex: none; }
 .vtext { white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--t-s); background: var(--canvas); border-radius: var(--r-m); padding: 10px 12px; }
-.vtext mark { background: var(--mark); color: var(--mark-ink); border-radius: 2px; }
+:is(.vtext, .found) mark { background: var(--mark); color: var(--mark-ink); border-radius: 2px; }
+.vtext .piece { background: var(--control); box-shadow: 0 0 0 2px var(--control); border-radius: 2px; box-decoration-break: clone; -webkit-box-decoration-break: clone; }
 .vtextsec summary { cursor: pointer; }
 .vtextsec summary h3 { display: inline; }
 .vtextsec details > div { margin-top: var(--s2); }
@@ -249,6 +259,8 @@ main, .scroller { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: var(
 .tabs button[aria-selected=true] { color: var(--ink); border-color: var(--accent); font-weight: 650; }
 .tabs button:focus-visible { outline-offset: -2px; border-radius: var(--r-s); }
 .settings > .body { padding-top: var(--s4); }
+.settings .progress { display: block; margin-top: 6px; }
+.settings .note .btn { flex: none; white-space: nowrap; }
 .settings h3 { font-size: var(--t-m); margin: var(--s4) 0 0; }
 .settings h3:first-child { margin-top: 0; }
 .setting { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 340px); gap: 2px var(--s5); align-items: center; padding: 10px 0; border-bottom: 1px solid var(--line); }
@@ -348,7 +360,7 @@ label.setting { grid-template-columns: minmax(0, 1fr) auto; cursor: pointer; }
   .bulk .acts { gap: 6px; }
   #bulkKind { width: 72px; padding: 0 4px; }
   .tabs { padding-inline: 10px; gap: 0; justify-content: space-between; }
-  .tabs button { padding-inline: 5px; font-size: var(--t-s); }
+  .tabs button { padding-inline: 4px; font-size: var(--t-xs); }
   .vbar { gap: 0; padding: 0 var(--s1); }
   .vbar .btn span { display: none; }
   .vbar .btn { padding: 0 9px; }

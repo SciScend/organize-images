@@ -151,6 +151,8 @@ export function keepFocus(box, paint, fallback) {
 // ---------------------------------------------------------------- words
 export const number = (n) => n.toLocaleString("bg-BG");
 export const plural = (n, one, many) => (n === 1 ? `1 ${one}` : `${number(n)} ${many}`);
+export const bytesText = (n) => (n < 1e6 ? `${Math.max(1, Math.round(n / 1e3))} KB` : n < 1e8 ? `${(n / 1e6).toLocaleString("bg-BG", { maximumFractionDigits: 1 })} MB`
+  : `${(n / 1e9).toLocaleString("bg-BG", { maximumFractionDigits: 1 })} GB`);
 export const photos = (n) => plural(n, "снимка", "снимки");
 export const nameOf = (path) => path.slice(path.lastIndexOf("/") + 1) || path;
 export const placeOf = (path) => path.slice(0, path.lastIndexOf("/")) || "/";

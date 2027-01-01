@@ -241,6 +241,15 @@ class DownloadTest(unittest.TestCase):
             self.addCleanup(tagger.stop)
             tagger.request()
             end = time.time() + 10
+            while tagger.status["state"] != "ready" and time.time() < end:
+                time.sleep(0.02)
+            self.assertEqual(states, [])  # there is no photo yet, so nothing has to be downloaded
+            conn = db.connect(self.dir / "g.db")
+            with conn:
+                conn.execute("INSERT INTO images(path, name, size, mtime) VALUES ('/p/a.jpg', 'a.jpg', 1, 1)")
+            conn.close()
+            tagger.open_folders(["/p"])
+            end = time.time() + 10
             while tagger.status["state"] != "error" and time.time() < end:
                 time.sleep(0.02)
         self.assertEqual([states[0][k] for k in ("state", "done", "total")], ["loading", 300_000_000, ai.DOWNLOAD_SIZE])

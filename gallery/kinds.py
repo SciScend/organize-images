@@ -17,7 +17,7 @@ import sqlite3
 
 import numpy as np
 
-from . import db
+from . import db, reader
 
 KINDS = ("photo", "document", "other")
 
@@ -42,6 +42,8 @@ SOME_TEXT = 100    # characters that make a document of an image the model is no
 MUCH_TEXT = 400    # and of one that looks like a photo, for example a screenshot
 SCREEN_TEXT = 300  # fewer make other of an image between a document and other: true for 91% of
                    # the clear others and 15% of the clear documents
+READS_MORE = {SOME_TEXT: 200, SCREEN_TEXT: 700}  # PP-OCR also reads the small print and the signs in a photo: with these
+                   # limits it is wrong for 21 of the 207 images that depend on them, and with the ones above for 52
 
 
 def looks(model, X: np.ndarray) -> np.ndarray:
@@ -49,27 +51,28 @@ def looks(model, X: np.ndarray) -> np.ndarray:
     return model.scale * np.stack([(X @ model.embed_texts(t).T).max(axis=1) for t in (DOCUMENTS, PHOTOS, OTHERS)], axis=1)
 
 
-def _is_page(margin: float, text: int | None) -> bool:
+def _is_page(margin: float, text: int | None, some_text: int) -> bool:
     """A document rather than a photo. margin: how much better the documents match."""
     if margin >= LEAD:
         return True
     if margin > -SURE:
-        return margin > 0 if text is None else text >= SOME_TEXT
+        return margin > 0 if text is None else text >= some_text
     return margin > -2 * SURE and (text or 0) >= MUCH_TEXT
 
 
-def decide(look, text: int | None) -> str:
+def decide(look, text: int | None, by: str = "") -> str:
     """look: the scores (document, photo, other), None when the model has not seen the image.
-    text: characters read, None when not read. No text alone never rules out a document:
+    text: characters read, None when not read. by: who has read them. No text alone never rules out a document:
     of a page written by hand often nothing is read."""
+    some_text, screen_text = (READS_MORE[n] if by == reader.NAME else n for n in (SOME_TEXT, SCREEN_TEXT))
     if look is None:
-        return "document" if (text or 0) >= SOME_TEXT else "photo"
+        return "document" if (text or 0) >= some_text else "photo"
     document, photo, other = look
-    page = _is_page(document - photo, text)
+    page = _is_page(document - photo, text, some_text)
     if other > max(document, photo):
         if not page:
             return "other" if other - photo >= LEAD else "photo"
-        if other - document >= SURE or text is not None and text < SCREEN_TEXT:
+        if other - document >= SURE or text is not None and text < screen_text:
             return "other"
     return "document" if page else "photo"
 
@@ -86,13 +89,13 @@ def classify(conn: sqlite3.Connection, model=None) -> int:
         if len(ids):
             seen = dict(zip(ids.tolist(), looks(model, X).tolist()))
     changes = []
-    for i, kind, by, text, judged in conn.execute(
-        "SELECT i.id, i.kind, i.kind_by, length(o.text), EXISTS (SELECT 1 FROM embeddings e WHERE e.image_id = i.id AND length(e.vec) > 0) "
+    for i, kind, by, text, read_by, judged in conn.execute(
+        "SELECT i.id, i.kind, i.kind_by, length(o.text), o.reader, EXISTS (SELECT 1 FROM embeddings e WHERE e.image_id = i.id AND length(e.vec) > 0) "
         "FROM images i LEFT JOIN ocr o ON o.image_id = i.id WHERE i.missing = 0 AND i.kind_by != 'manual'"
     ).fetchall():
         if model is None and judged and by:
             continue
-        now = decide(seen.get(i), text)
+        now = decide(seen.get(i), text, read_by)
         if (now, "auto") != (kind, by):
             changes.append((now, i, kind))
     with conn:
