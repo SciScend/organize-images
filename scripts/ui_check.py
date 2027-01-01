@@ -1465,12 +1465,12 @@ def walk(job: dict) -> list[dict]:
 def states(page, opt: dict, theme: str, looks: set) -> list[dict]:
     """Every kind of button and field once under the pointer and once with the focus."""
     out = []
-    everything = page.query_selector_all(PRESS)
-    for i, look in page.eval_on_selector_all(PRESS, LOOK):
+    everything = page.evaluate_handle("(press) => [...document.querySelectorAll(press)]", PRESS)  # one list: the page may change meanwhile
+    for i, look in everything.evaluate(LOOK):
         if (theme, look) in looks:
             continue
         looks.add((theme, look))
-        e = everything[i]
+        e = everything.evaluate_handle("(all, i) => all[i]", i).as_element()
         try:
             box = e.bounding_box()
             page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)

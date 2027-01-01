@@ -325,6 +325,41 @@ class AskTest(Meaning):
         self.assertEqual(self.ranker.rank(self.conn, "лодка")[1], "model")
         self.assertIn("no memory", next(s["message"] for s in self.models.states() if s["key"] == "text"))
 
+    def test_after_an_update_without_its_new_libraries_the_page_says_what_to_do(self):
+        self.models.given["text"] = mock.Mock(side_effect=ModuleNotFoundError("No module named 'onnxruntime'", name="onnxruntime"))
+        self.models.prepare()
+        wait_for(lambda: self.models.broken("text"))
+        message = next(s["message"] for s in self.models.states() if s["key"] == "text")
+        self.assertIn("onnxruntime", message)
+        self.assertIn("uv sync", message)
+        self.assertEqual(self.ranker.rank(self.conn, "лодка")[1], "model")
+
+    def test_the_program_does_not_end_while_somebody_is_inside_a_model(self):
+        """Before Python 3.14 a thread that is inside a library at that moment takes the whole program down with an error."""
+        began, go = threading.Event(), threading.Event()
+
+        def slow():
+            began.set()
+            go.wait(10)
+            return fake_models.Text()
+
+        self.models.given["text"] = slow
+        tagger = autotag.AutoTagger(self.db, self.base / "models")
+        tagger.models = self.models
+        self.models.prepare()
+        self.assertTrue(began.wait(10))
+        ending = threading.Thread(target=tagger.stop)
+        ending.start()
+        ending.join(0.3)
+        self.assertTrue(ending.is_alive())
+        go.set()
+        ending.join(10)
+        self.assertFalse(ending.is_alive())
+        self.assertFalse(any(self.models._users.values()))
+        with self.assertRaises(models.NoModel), self.models.use("look"):
+            pass
+        self.assertFalse(self.models.broken(*models.SEARCH))
+
     def test_only_the_newest_of_the_waiting_searches_is_made(self):
         self.ready()
         busy, go, asked = threading.Event(), threading.Event(), []

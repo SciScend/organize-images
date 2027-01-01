@@ -95,6 +95,12 @@ class RankTest(Gallery):
         self.assertEqual(set(self.show("вила")[0]), {"лодка на брега", "IMG_20230615_120000"})
         self.assertIn("IMG_20230615_120000", self.show("0615")[0] + self.show("0615")[1])
 
+    def test_an_amount_is_not_sure_because_its_digits_are_in_the_number_of_a_photo(self):
+        sure, rest = self.show("15,20")  # the search for exact words looks for 15 and for 20
+        self.assertEqual((sure, rest), ([], ["IMG_20230615_120000"]))
+        db.add_tags(self.conn, [self.id["Други/scan5.jpg"]], ["маршрут 15"])
+        self.assertEqual(self.show("маршрут 15"), (["scan5"], []))
+
     def test_filters_work_together_with_the_description(self):
         every = lambda q, **view: set(sum(self.show(q, **view), []))
         self.assertEqual(every("лодка"), {"лодка на брега", "scan1", "scan2"})

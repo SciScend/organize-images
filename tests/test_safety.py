@@ -2,10 +2,13 @@
 
 import csv
 import http.client
+import importlib.util
 import io
 import json
 import os
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -620,6 +623,51 @@ class TagsTest(Base):
         db.add_tags(c, [1], ["вилла"])
         db.rename_tag(c, "вилла", "вила")
         self.assertEqual([tuple(r) for r in c.execute("SELECT source, score, note, was FROM image_tags")], [("manual", None, None, None)])
+
+
+
+class NothingGoesOutTest(Base):
+    """The libraries of the models have habits of their own."""
+
+    def run_alone(self, code: str) -> str:
+        """In a new process and a home folder without anything, as on the first start."""
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("HF_", "ORT_", "XDG_", "TRANSFORMERS_"))}
+        env |= {"HOME": str(self.base), "PYTHONPATH": str(Path(program.__file__).parents[1])}
+        done = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=120)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return done.stdout.strip()
+
+    @unittest.skipUnless(ai.available()[0], "no transformers")
+    def test_hugging_face_is_asked_only_during_a_download(self):
+        out = self.run_alone("""
+import socket
+asked = []
+def nobody(host, *args, **kw):
+    asked.append(host)
+    raise OSError("no internet")
+socket.getaddrinfo = nobody
+from gallery import ai
+from huggingface_hub import hf_hub_download
+from huggingface_hub.utils import build_hf_headers, _detect_agent
+build_hf_headers()  # every loading of a model does this, also with local_files_only
+print(len(asked))
+_detect_agent._registry = None
+with ai.online():
+    with ai.online():
+        pass
+    build_hf_headers()
+print(sorted(set(asked)))
+del asked[:]
+_detect_agent._registry = None
+build_hf_headers()
+print(len(asked))
+""")
+        self.assertEqual(out.splitlines(), ["0", "['huggingface.co']", "0"])
+
+    @unittest.skipUnless(importlib.util.find_spec("onnxruntime"), "no onnxruntime")
+    def test_onnxruntime_does_not_tell_microsoft(self):
+        self.run_alone("import gallery, onnxruntime; onnxruntime.SessionOptions(); onnxruntime.get_available_providers()")
+        self.assertEqual([p.name for p in self.base.rglob("*")], [])  # its number of the computer and its queue of news
 
 
 if __name__ == "__main__":

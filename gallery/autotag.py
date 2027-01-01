@@ -279,8 +279,6 @@ def retag(conn, model=None, models=None) -> dict:
     models: where the models are borrowed that a new name of a tag needs (models.py)."""
     settings = db.get_settings(conn)
     stats = {"folder": 0, "auto": 0, "text": 0, "file": 0}
-    settings = db.get_settings(conn)
-    stats = {"folder": 0, "auto": 0, "text": 0, "file": 0}
     if model is not None:
         _note_split(conn, settings["by_kind_enabled"])
     # in PRIORITY order, so that a stronger source takes over the tags of a weaker one
@@ -358,6 +356,7 @@ class AutoTagger:
         self._stop.set()
         self._interrupt.set()
         self._wake.set()
+        self.models.close()
 
     @property
     def busy(self) -> bool:

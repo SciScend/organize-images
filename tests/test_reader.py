@@ -1,5 +1,7 @@
 """Reading with PP-OCR: which images, what happens with the old text, with errors and with a stop. Invented texts, no model."""
 
+import importlib.util
+import logging
 import sys
 import tempfile
 import threading
@@ -195,6 +197,15 @@ class PageTest(unittest.TestCase):
             Path(file).write_bytes(b"x")
             with self.assertRaises(OSError):
                 self.reader().read(file)
+
+    @unittest.skipUnless(importlib.util.find_spec("rapidocr"), "no rapidocr")
+    def test_a_page_without_text_writes_nothing_in_the_terminal(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch("rapidocr.RapidOCR") as engine:
+            known = Path(tmp) / "inference.yml"
+            known.write_text("PostProcess:\n  character_dict: [а, б]\n", "utf-8")
+            reader.PageReader(Path("lines.onnx"), Path("letters.onnx"), known, Path(tmp) / "characters.txt")
+        level = engine.call_args.kwargs["params"]["Global.log_level"].upper()
+        self.assertGreater(getattr(logging, level), logging.WARNING)  # the library warns of every page on which it finds no lines
 
     def test_letters_that_only_look_right(self):
         for read, right in (("Дoгoвoр", "Договор"), ("MATEMATИKA", "МАТЕМАТИКА"), ("сьщо", "също"), ("шофьор", "шофьор"),

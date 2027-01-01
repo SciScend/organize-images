@@ -52,7 +52,7 @@ class UpdateTest(Base):
         with c:
             c.execute("INSERT INTO phrase_vectors VALUES ('x', 'm', X'00')")
             c.execute("UPDATE changed SET mark = random()")
-            c.execute("INSERT INTO settings VALUES ('look_scale', '1 2')")
+            c.execute("INSERT INTO settings VALUES ('look_scale', '1 2'), ('suggested_by', 'signals')")
         self.assertEqual(backup.fingerprint(c), before)
 
 

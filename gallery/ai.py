@@ -36,7 +36,7 @@ class ImageModel:
             self.model = AutoModel.from_pretrained(name, cache_dir=cache_dir, local_files_only=True)
             self.processor = AutoProcessor.from_pretrained(name, cache_dir=cache_dir, local_files_only=True)
         except OSError:
-            with _watch_download(cache_dir, on_download):
+            with _watch_download(cache_dir, on_download), online():
                 try:
                     self.model = AutoModel.from_pretrained(name, cache_dir=cache_dir)
                     self.processor = AutoProcessor.from_pretrained(name, cache_dir=cache_dir)
@@ -87,6 +87,27 @@ class ImageModel:
     def probs(self, image_vecs: np.ndarray, text_vecs: np.ndarray) -> np.ndarray:
         """Independent per-label probabilities, shape (images, texts)."""
         return 1.0 / (1.0 + np.exp(-(image_vecs @ text_vecs.T * self.scale + self.bias)))
+
+
+_online = 0
+_online_lock = threading.Lock()
+
+
+@contextmanager
+def online():
+    """Only in this block may the library of Hugging Face go to its server (see gallery/__init__.py)."""
+    global _online
+    from huggingface_hub import constants
+
+    with _online_lock:
+        _online += 1
+        constants.HF_HUB_OFFLINE = False
+    try:
+        yield
+    finally:
+        with _online_lock:
+            _online -= 1
+            constants.HF_HUB_OFFLINE = _online == 0
 
 
 def _size(folder: str | os.PathLike) -> int:

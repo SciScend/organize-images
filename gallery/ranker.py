@@ -106,7 +106,8 @@ class Images:
 
     def having(self, description: str) -> tuple[set[int], set[int]]:
         """What the search for exact words finds, without the words that say nothing: the images that have every word in a
-        tag or in the path, and the ones that have every word anywhere."""
+        tag or in the path, and the ones that have every word anywhere. A short number inside a longer one, or among letters, as in the
+        names of most photos, is only for the second."""
         terms = [term for _, word in db.parse_query(description)[0] if (term := word.strip(".,:;?!()"))]
         terms = [term for term in terms if term not in words.STOP] or terms
         named, anywhere = (set(self.paths), set(self.paths)) if terms else (set(), set())
@@ -116,6 +117,9 @@ class Images:
             tagged = set().union(*(ids for name, ids in self.tags.items() if has(name)))
             here = anywhere & tagged | {i for i in anywhere if part in self.paths[i] and has(self.paths[i])}
             named &= here
+            if term.isdigit() and len(term) < 4:
+                alone = re.compile(rf"(?<![^\W_]){term}(?![^\W_])").search
+                named &= set().union(*(ids for name, ids in self.tags.items() if alone(name))) | {i for i in named if alone(self.paths[i])}
             anywhere = here | {i for i in anywhere - here if part in self.texts.get(i, "") and has(self.texts[i])}
         return named, anywhere
 

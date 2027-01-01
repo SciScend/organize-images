@@ -36,6 +36,12 @@ class LearnedTest(unittest.TestCase):
         self.assertLess(said[3, 0], 0.3)
         self.assertFalse(suggest.learned(x @ x.T, np.array([0]), np.array([[1.0]])).any())
 
+    def test_a_few_examples_that_are_all_the_same_do_not_speak_for_everything(self):
+        x = np.eye(4)[[0, 0, 1, 2, 0]] + 0.01
+        said = suggest.learned(x @ x.T, np.array([0, 1]), np.array([[1.0], [1.0]]))
+        self.assertGreater(said[4, 0], 0.6)  # is like them
+        self.assertLess(said[2:4, 0].max(), 0.4)  # and these are not
+
 
 class Documents(Meaning):
     """The sample of test_ranker.py, with the vectors ready."""

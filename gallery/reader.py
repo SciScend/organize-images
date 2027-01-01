@@ -64,7 +64,7 @@ class PageReader:
         characters = yaml.safe_load(known.read_text("utf-8"))["PostProcess"]["character_dict"]
         made.write_text("".join(f"{c}\n" for c in characters), "utf-8")
         self.engine = RapidOCR(params={
-            "Global.max_side_len": SIDE, "Global.log_level": "warning", "EngineConfig.onnxruntime.intra_op_num_threads": 4,
+            "Global.max_side_len": SIDE, "Global.log_level": "error", "EngineConfig.onnxruntime.intra_op_num_threads": 4,
             "Det.ocr_version": OCRVersion.PPOCRV6, "Det.lang_type": LangDet.CH, "Det.model_type": ModelType.SMALL, "Det.model_path": str(lines),
             "Rec.ocr_version": OCRVersion.PPOCRV5, "Rec.lang_type": LangRec.CYRILLIC, "Rec.model_type": ModelType.MOBILE,
             "Rec.model_path": str(letters), "Rec.rec_keys_path": str(made),

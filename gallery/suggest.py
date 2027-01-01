@@ -31,7 +31,7 @@ ALWAYS = -1.272
 OWN = {"документ"}      # says only what the kind of the image says too
 
 MINUTES = 3             # images taken so close to each other are often about the same thing
-RIDGE = 0.3
+RIDGE, FOR_ALL = 0.3, 0.5   # FOR_ALL: how freely a tag may be thought to be on all documents, whatever they are like
 TITLE_LINES, TITLE_WORDS = 14, 8    # a title is a short line near the top
 PAGE_GAP, PAGE_SAME, PAGE_SHARE = 180, 0.75, 0.4    # pages of one document: seconds between them, how alike the texts are, what they count
 SHOT, SHOT_TAGS, SHOT_CHANCE = re.compile(r"screen.?shot", re.I), {"скрийншот", "screenshot", "екранна снимка"}, 0.97
@@ -52,21 +52,19 @@ def _stems(text: str) -> Phrase:
 
 
 def learned(near: np.ndarray, known: np.ndarray, has: np.ndarray, ridge: float = RIDGE) -> np.ndarray:
-    """Least squares with one solution for all tags: what the examples say about every image. One example of a tag is enough.
+    """Least squares with one solution for all tags: what the examples say about every image. One example of a tag is enough for
+    the images that are like it. About the others a few examples say little, also when all of them have the same tag.
 
     near: how near every image is to every other one. known: the examples among them, as numbers of rows. has: example x tag.
     What is said about an example is what the others say about it, as if it had no tag itself."""
-    n = len(known)
-    if n < 2:
+    if len(known) < 2:
         return np.zeros((len(near), has.shape[1]))
-    middle = near[:, known].mean(1)
-    k = near[np.ix_(known, known)] - middle[known][:, None] - middle[known][None] + near[np.ix_(known, known)].mean()
-    b = near[:, known] - middle[:, None] - near[np.ix_(known, known)].mean(0)[None] + near[np.ix_(known, known)].mean()
-    share = has.mean(0)
-    solved = np.linalg.solve(k + ridge * np.eye(n), b.T).T
-    out = solved @ (has - share) + share
-    own = np.minimum(solved[known, np.arange(n)] + 1 / n, 1 - 1e-6)  # what an example says about itself
-    out[known] = has - (has - out[known]) / (1 - own)[:, None]
+    middle = near.mean(0)
+    k = near[:, known] - middle[known] - middle[:, None] + near.mean() + FOR_ALL
+    inner = np.linalg.inv(k[known] + ridge * np.eye(len(known)))
+    weights = inner @ has
+    out = k @ weights
+    out[known] = has - weights / inner.diagonal()[:, None]
     return out
 
 

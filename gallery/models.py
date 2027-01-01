@@ -22,10 +22,11 @@ from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import NamedTuple
 
-from .ai import DEFAULT_MODEL, DOWNLOAD_SIZE, NoModel, _watch_download
+from .ai import DEFAULT_MODEL, DOWNLOAD_SIZE, NoModel, _watch_download, online
 
 IDLE = 600    # seconds after which a model that nobody uses leaves the memory
 QUIET = 10    # seconds after a search in which the work in the background stands still
+ENDING = 30   # seconds that the end of the program waits at most for whoever still works with a model
 
 
 class File(NamedTuple):
@@ -112,6 +113,7 @@ class Models:
         self._checked: set[File] = set()
         self._errors: dict[str, str] = {}
         self._searched = float("-inf")
+        self._closed = False
         self._preparing: threading.Thread | None = None
         self._getting: threading.Thread | None = None
         self._watching: threading.Thread | None = None
@@ -200,6 +202,8 @@ class Models:
         """Borrow a model. It is loaded when it is not in the memory, and stays there while it is borrowed.
         Raises NoModel when it is not on this computer. on_download: get `look` first when it is not there; told the bytes so far."""
         with self._state:
+            if self._closed:
+                raise NoModel("Програмата спира.")
             self._users[key] += 1
         try:
             yield self._get(key, on_download)
@@ -225,7 +229,9 @@ class Models:
                         self._loaded[key] = LOADERS[key](self.folder, self.look, on_download)
                     self._errors.pop(key, None)
                 except Exception as e:
-                    self._errors[key] = str(e) if isinstance(e, NoModel) else f"Моделът {NAMES[key]} не може да се зареди: {e}"
+                    self._errors[key] = (str(e) if isinstance(e, NoModel) else
+                                         f"Липсва библиотека: {e.name}. Затворете галерията и пуснете в папката на програмата: uv sync"
+                                         if isinstance(e, ImportError) and e.name else f"Моделът {NAMES[key]} не може да се зареди: {e}")
                     raise
                 finally:
                     self._loading.discard(key)
@@ -284,6 +290,15 @@ class Models:
             with contextlib.suppress(OSError, AttributeError):  # the memory goes back to the system only when it is asked for; Linux
                 ctypes.CDLL("libc.so.6").malloc_trim(0)
 
+    def close(self) -> None:
+        """At the end of the program: nobody borrows a model any more, and who has one gives it back. Before Python 3.14 a thread that
+        is inside a library at the very end takes the program down with an error."""
+        with self._state:
+            self._closed = True
+        end = time.monotonic() + ENDING
+        while any(self._users.values()) and time.monotonic() < end:
+            time.sleep(0.05)
+
     # ------------------------------------------------ a search comes first
 
     def searching(self) -> None:
@@ -299,7 +314,8 @@ class Models:
 def _fetch(file: File, folder: Path) -> None:
     from huggingface_hub import hf_hub_download
 
-    hf_hub_download(file.repo, file.name, revision=file.revision, cache_dir=folder)
+    with online():
+        hf_hub_download(file.repo, file.name, revision=file.revision, cache_dir=folder)
 
 
 def _fetch_look(name: str, folder: Path) -> None:
