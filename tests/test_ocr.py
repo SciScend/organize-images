@@ -125,7 +125,7 @@ class OcrTest(unittest.TestCase):
         ocr.set_rule(self.conn, "вода", "вик")
         autotag.retag(self.conn)
         tags = db.tags_for(self.conn, [self.id_of(n) for n in TEXTS])
-        self.assertEqual(tags[self.id_of("fak.jpg")], {"tags": ["ток"], "auto": ["ток"], "info": {"ток": {"source": "text", "score": None, "note": "в текста има „евн“"}}, "confirmed": []})
+        self.assertEqual(tags[self.id_of("fak.jpg")], {"tags": ["ток"], "auto": ["ток"], "info": {"ток": {"source": "text", "score": None, "note": "в текста има „евн“", "sure": False}}, "confirmed": []})
         self.assertEqual(tags[self.id_of("vik.jpg")]["tags"], ["вик"])
         # a word must start a word of the text: "ток" does not match "поток"
         self.assertEqual(tags[self.id_of("reka.jpg")]["tags"], [])

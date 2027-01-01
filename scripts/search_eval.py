@@ -9,6 +9,7 @@
     uv run python scripts/search_eval.py cost app            # time, memory and disk
     uv run python scripts/search_eval.py cost app --images 10000   # the same with a larger, invented gallery
     uv run python scripts/search_eval.py tags                # precision and recall of the suggested tags
+    uv run python scripts/search_eval.py weights             # learn the weights of gallery/suggest.py again
     uv run python scripts/search_eval.py reader              # how many words of the checked pages the gallery reads
     uv run python scripts/search_eval.py lost mode=exact mode=meaning   # what the app finds when it is asked in the first way and not in the second
 
@@ -607,8 +608,9 @@ class AppTags:
         self.data, self.home = data, data.folder / "work" / "tags"
 
     def __enter__(self) -> AppTags:
-        from gallery import db
+        from gallery import autotag, db
         from gallery.ai import get_model
+        from gallery.models import Models
 
         done = self.data.folder / "work" / "app"
         copy_corpus(self.data.folder / "corpus", done)
@@ -617,23 +619,34 @@ class AppTags:
         with contextlib.closing(db.connect(self.home / "gallery.db")) as conn:
             looks = conn.execute("SELECT 1 FROM embeddings LIMIT 1").fetchone()
         self.model = get_model(cache_dir=self.home / "models") if looks else None
+        self.models = Models(self.home / "models")
+        with contextlib.closing(db.connect(self.home / "gallery.db")) as conn:
+            autotag.retag(conn, self.model, self.models)  # the names get their vectors once, not in the copy of every fold
         return self
 
     def __exit__(self, *_) -> None:
         shutil.rmtree(self.home, ignore_errors=True)
 
-    def tag(self, images: set[int], sure: dict[int, set[str]], wrong: dict[int, set[str]]) -> Tags:
-        from gallery import autotag, db
+    @contextlib.contextmanager
+    def without(self, images: set[int]):
+        """A copy where nobody has said anything about these images yet."""
+        from gallery import db
 
         with contextlib.closing(sqlite3.connect(self.home / "gallery.db")) as source, contextlib.closing(sqlite3.connect(self.home / "fold.db")) as target:
             source.backup(target)
-        out: Tags = {}
         with contextlib.closing(db.connect(self.home / "fold.db")) as conn:
             with conn:
                 conn.executemany("DELETE FROM image_tags WHERE image_id = ?", [(i,) for i in images])
                 conn.executemany("DELETE FROM rejected WHERE image_id = ?", [(i,) for i in images])
                 conn.executemany("UPDATE ocr SET tags = '', tags_by = '' WHERE image_id = ?", [(i,) for i in images])
-            autotag.retag(conn, self.model)
+            yield conn
+
+    def tag(self, images: set[int], sure: dict[int, set[str]], wrong: dict[int, set[str]]) -> Tags:
+        from gallery import autotag
+
+        out: Tags = {}
+        with self.without(images) as conn:
+            autotag.retag(conn, self.model, self.models)
             for i, name, score in conn.execute("SELECT it.image_id, t.name, it.score FROM image_tags it JOIN tags t ON t.id = it.tag_id WHERE it.source != 'folder'"):
                 if i in images:
                     out.setdefault(i, {})[name] = 1.0 if score is None else score
@@ -658,6 +671,42 @@ def tag_run(tagger, labels: Labels, corpus: Path, by: str) -> tuple[Tags, Fields
         seen = lambda tags: {i: names for i, names in tags.items() if i not in fold}
         out.update(tagger.tag(fold, seen(sure), seen(wrong)))
     return out, tagger.fields(set(labels.tags)) if hasattr(tagger, "fields") else {}
+
+
+def tag_weights(data: Set, labels: Labels) -> tuple[list[tuple[str, float]], Tags]:
+    """The weights for gallery/suggest.py, learned on all documents of this part, each with its own tags hidden; and what
+    is suggested for every document with weights that were learned on the others."""
+    from tag_trials import fit
+
+    from gallery import suggest
+
+    folds, parts = labels.folds("doc"), []
+    with AppTags(data) as app:
+        for fold in folds:
+            with app.without(fold) as conn:
+                parts.append(suggest.Numbers(conn, app.models, app.models.look))
+
+    def rows(n: int) -> tuple:
+        """The numbers of one fold, and whether each tag is right. The names of screenshots have a rule of their own."""
+        numbers, x, y = parts[n], [], []
+        for r, i in enumerate(numbers.ids):
+            for k, t in enumerate(numbers.names):
+                if i in folds[n] and numbers.asked[r, k] and t not in labels.skip[i] and t not in suggest.SHOT_TAGS:
+                    x.append(numbers.values[r, k])
+                    y.append(t in labels.tags[i])
+        return x, y
+
+    import numpy as np
+
+    each, found = [rows(n) for n in range(len(folds))], {}
+    learn = lambda without: fit(*(np.array([r for n, part in enumerate(each) if n != without for r in part[k]], float) for k in (0, 1)))
+    for n, numbers in enumerate(parts):
+        w = learn(n)
+        chance = numbers.chances(w[:-1], w[-1])
+        for r, i in enumerate(numbers.ids):
+            if i in folds[n]:
+                found[i] = {t: float(p) for t, p in zip(numbers.names, chance[r]) if p >= 0.4}
+    return list(zip((*suggest.SIGNALS, "always"), learn(None).tolist())), found
 
 
 def tag_tables(labels: Labels, runs: dict[str, tuple[Tags, Fields]], full: bool) -> str:
@@ -870,6 +919,15 @@ def cmd_tags(args, data: Set) -> None:
     print(tag_tables(labels, runs, full=len(runs) <= 3))
 
 
+def cmd_weights(args, data: Set) -> None:
+    """Also stores the run app-cv: how good the app is on documents that its weights have not seen."""
+    labels = Labels(data.folder, data.part)
+    weights, found = tag_weights(data, labels)
+    print(table(("signal", "weight"), [(name, f"{w:.3f}") for name, w in weights]))
+    labels.write_run("app-cv", found, {})
+    print("\n" + tag_tables(labels, {"app-cv": (found, {})}, full=True))
+
+
 def cmd_reader(args, data: Set) -> None:
     """Without names: the gallery and every reader that has read all the pages before."""
     pages = {int(r["image"]): r["how"] for r in read_tsv(data.folder / "pages.tsv") if r["part"] == data.part}
@@ -922,7 +980,7 @@ def cmd_all(args, data: Set) -> None:
         cmd_cost(args, data)
 
 
-COMMANDS = {"all": cmd_all, "run": cmd_run, "score": cmd_score, "compare": cmd_compare, "pool": cmd_pool, "judge": cmd_judge, "cost": cmd_cost, "tags": cmd_tags, "reader": cmd_reader, "lost": cmd_lost,
+COMMANDS = {"all": cmd_all, "run": cmd_run, "score": cmd_score, "compare": cmd_compare, "pool": cmd_pool, "judge": cmd_judge, "cost": cmd_cost, "tags": cmd_tags, "weights": cmd_weights, "reader": cmd_reader, "lost": cmd_lost,
             "_cost": lambda args, data: print(json.dumps(cost(args.methods[0], data, **_options(args.methods[0], args))))}
 
 

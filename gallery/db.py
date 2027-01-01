@@ -303,6 +303,7 @@ DEFAULT_SETTINGS = {
     "ocr_tags": "документ, фактура, скрийншот",
     "text_learn_enabled": "1",
     "text_learn_confidence": "0.5",  # 1.0 = as close to the examples as they are to each other
+    "suggest_chance": "0.4",     # a tag that is less likely is not suggested for a document (suggest.py)
     "meaning_enabled": "1",      # search by meaning, when its models are on this computer
     "opus_enabled": "0",         # "Провери с Opus" sends a photo and its text out of this computer
     "texts_dir": "",             # folder of the .md text files; "" = texts/ next to the database
@@ -317,7 +318,7 @@ def get_settings(conn: sqlite3.Connection) -> dict[str, str]:
 
 def _check_setting(key: str, value: str) -> bool:
     try:
-        if key in ("vocab_threshold", "learn_similarity", "text_learn_confidence"):
+        if key in ("vocab_threshold", "learn_similarity", "text_learn_confidence", "suggest_chance"):
             return 0 <= float(value) <= 1
         if key in ("max_auto_tags", "learn_min_examples"):
             return 1 <= int(value) <= 100
@@ -424,8 +425,16 @@ def add_tags(conn: sqlite3.Connection, image_ids: list[int], tags: list[str]) ->
             conn.execute("DELETE FROM tag_alias WHERE name = ? AND tag = ''", (tag,))  # a deleted tag is wanted again
 
 
-def confirm_auto(conn: sqlite3.Connection, image_ids: list[int], tags: list[str] | None = None) -> None:
-    """Turn automatic tags into confirmed ones (all of them, or only `tags`)."""
+# A suggestion is sure when a model has chosen it after reading the document, or when its chance is at least so high; that is
+# known only for the documents, and only when suggest.py has made the suggestions. Measured, see docs/tagging-report.md.
+SURE = 0.8
+_IS_SURE = (f"(source = 'file' OR source = 'text' AND score >= {SURE} "
+            "AND EXISTS (SELECT 1 FROM settings WHERE key = 'suggested_by' AND value != ''))")
+CHANCES = {"": "", "sure": f"AND {_IS_SURE}", "check": f"AND {_IS_SURE} IS NOT 1"}  # the two groups of the review
+
+
+def confirm_auto(conn: sqlite3.Connection, image_ids: list[int], tags: list[str] | None = None, chance: str = "") -> None:
+    """Turn automatic tags into confirmed ones (all of them, or only `tags`). chance: only the "sure" ones, or the ones to "check"."""
     with conn:
         marks = ",".join("?" * len(image_ids))
         sql = f"UPDATE image_tags SET was = source, source = 'manual' WHERE image_id IN ({marks}) AND source != 'manual'"
@@ -433,7 +442,7 @@ def confirm_auto(conn: sqlite3.Connection, image_ids: list[int], tags: list[str]
         if tags:
             sql += f" AND tag_id IN (SELECT id FROM tags WHERE name IN ({','.join('?' * len(tags))}))"
             params += [normalize_tag(t) for t in tags]
-        conn.execute(sql, params)
+        conn.execute(f"{sql} {CHANCES[chance]}", params)
 
 
 def unconfirm_auto(conn: sqlite3.Connection, image_ids: list[int], tags: list[str]) -> None:
@@ -585,20 +594,20 @@ def tag_counts(conn: sqlite3.Connection, folder: Folder = "", kind: str = "") ->
 
 def tags_for(conn: sqlite3.Connection, image_ids: list[int]) -> dict[int, dict]:
     """{image_id: {"tags": all tag names, "auto": the unconfirmed automatic ones,
-    "info": {auto tag: {"source", "score", "note"}}, "confirmed": automatic tags you confirmed}}"""
+    "info": {auto tag: {"source", "score", "note", "sure"}}, "confirmed": automatic tags you confirmed}}"""
     out = {i: {"tags": [], "auto": [], "info": {}, "confirmed": []} for i in image_ids}
     if not image_ids:
         return out
     marks = ",".join("?" * len(image_ids))
     for r in conn.execute(
-        f"SELECT it.image_id, t.name, it.source, it.score, it.note, it.was FROM image_tags it JOIN tags t ON t.id = it.tag_id "
+        f"SELECT it.image_id, t.name, it.source, it.score, it.note, it.was, {_IS_SURE} FROM image_tags it JOIN tags t ON t.id = it.tag_id "
         f"WHERE it.image_id IN ({marks}) ORDER BY it.source = 'manual' DESC, t.name",
         image_ids,
     ):
         out[r[0]]["tags"].append(r[1])
         if r[2] != "manual":
             out[r[0]]["auto"].append(r[1])
-            out[r[0]]["info"][r[1]] = {"source": r[2], "score": r[3], "note": r[4]}
+            out[r[0]]["info"][r[1]] = {"source": r[2], "score": r[3], "note": r[4], "sure": bool(r[6])}
         elif r[5]:
             out[r[0]]["confirmed"].append(r[1])
     return out
@@ -690,7 +699,7 @@ def split_query(q: str) -> tuple[str, str]:
 
 
 def _conditions(conn: sqlite3.Connection, q: str, untagged: bool = False, review: bool = False, check_text: bool = False,
-                folder: Folder = "", kind: str = "", suggest: str = "") -> tuple[list[str], list]:
+                folder: Folder = "", kind: str = "", suggest: str = "", chance: str = "") -> tuple[list[str], list]:
     """SQL for the photos (`i`) that a search and the chosen view leave, and its parameters."""
     include, exclude = parse_query(q)
     all_tags = conn.execute("SELECT id, name FROM tags").fetchall()
@@ -729,7 +738,7 @@ def _conditions(conn: sqlite3.Connection, q: str, untagged: bool = False, review
     if untagged:
         where.append("i.id NOT IN (SELECT image_id FROM image_tags)")
     if review:
-        where.append("i.id IN (SELECT image_id FROM image_tags WHERE source != 'manual')")
+        where.append(f"i.id IN (SELECT image_id FROM image_tags WHERE source != 'manual' {CHANCES[chance]})")
     if suggest:
         where.append("i.id IN (SELECT it.image_id FROM image_tags it JOIN tags t ON t.id = it.tag_id WHERE t.name = ? AND it.source != 'manual')")
         params.append(suggest)
@@ -757,13 +766,15 @@ def search(
     folder: Folder = "",
     kind: str = "",
     suggest: str = "",
+    chance: str = "",
     among: list[int] | None = None,
 ) -> dict:
     """duplicates: only the files that are there more than once, the copies of one next to each other.
     suggest: only the photos for which this tag is suggested and not answered yet.
+    chance: with review, only the photos with a "sure" suggestion, or with one to "check"; a photo may have both.
     among: only these photos, in this order."""
     include, exclude = parse_query(q)
-    where, params = _conditions(conn, q, untagged, review, check_text, folder, kind, suggest)
+    where, params = _conditions(conn, q, untagged, review, check_text, folder, kind, suggest, chance)
     date = "COALESCE(i.taken, datetime(i.mtime, 'unixepoch'))"
     order, first = {
         "newest": (f"{date} DESC, i.path", f"MAX({date}) OVER same DESC"),
@@ -846,6 +857,8 @@ def view_counts(conn: sqlite3.Connection, folder: Folder = "", kind: str = "") -
         "SELECT COUNT(*) AS 'all', "
         "COALESCE(SUM(i.id NOT IN (SELECT image_id FROM image_tags)), 0) AS untagged, "
         "COALESCE(SUM(i.id IN (SELECT image_id FROM image_tags WHERE source != 'manual')), 0) AS review, "
+        f"COALESCE(SUM(i.id IN (SELECT image_id FROM image_tags WHERE source != 'manual' {CHANCES['sure']})), 0) AS sure, "
+        f"COALESCE(SUM(i.id IN (SELECT image_id FROM image_tags WHERE source != 'manual' {CHANCES['check']})), 0) AS 'check', "
         "COALESCE(SUM(i.id IN (SELECT image_id FROM ocr WHERE review = 1)), 0) AS check_text, "
         f"COALESCE(SUM(i.id IN (SELECT id FROM ({copies}))), 0) AS duplicates "
         f"FROM images i WHERE i.missing = 0 AND {here}",

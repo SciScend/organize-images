@@ -1,22 +1,20 @@
-"""Automatic tagging: image embeddings -> tags from five sources.
+"""Automatic tagging. Every way to a tag has a source, the strongest first (PRIORITY):
 
-1. Vocabulary: the model scores every photo against each description in the
-   vocabulary ("бойлер" -> "a photo of an electric water heater ...").
-2. Learned: a tag you put on at least a few photos by hand is suggested for
-   photos that look very similar to one of them ("вила").
-3. Folder names: "…/Вила 2023/IMG_1.jpg" gets the tag "вила 2023".
-4. Text (OCR, see ocr.py): a rule like "ЕВН -> ток", or a tag you put on a few
-   documents by hand is suggested for documents with similar text.
-5. Read by a model: tags that Claude chose after reading the document, kept in
-   its .md file (see ocr.py). Such a document gets no tags from 1 and 2.
+file     Read by a model or by hand: the tags in the .md file of a document (see ocr.py). Such a document gets no tags
+         from its looks, and from the text only what is almost certain.
+text     What speaks for a tag of a document, a card or a screen, together (suggest.py): similar text, similar looks, the words
+         of the tag in the text, images taken at the same time, the other pages. The score is the chance that it is right.
+         Your rules "words in the text -> tag" (ocr.py) are here too, without a score.
+folder   "…/Вила 2023/IMG_1.jpg" gets the tag "вила 2023".
+auto     From the looks of a photo: SigLIP scores it against each description in the vocabulary ("бойлер" -> "a photo of an
+         electric water heater ..."), and a tag you put on at least a few photos by hand is suggested for photos that look
+         very similar to one of them.
 
-To the model all pages with text look alike, so documents get tags only from
-folder names and text, and photos do not learn from text. The other images, such as
-cards, maps and screens, get tags from all sources (setting by_kind_enabled).
+Without the models of the search by meaning, or with the setting off, documents get tags as before: from rules, from a few
+documents with similar text, and from folders. With by_kind_enabled off every image gets tags from every way.
 
-Automatic tags are stored with source 'auto', 'folder', 'text' or 'file'. They are
-recomputed from scratch on every run, never override your own tags, and never come back on
-a photo you removed them from.
+Automatic tags are recomputed on every run, only the differences are written, they never override your own tags, and never
+come back on an image you removed them from.
 """
 
 from __future__ import annotations
@@ -32,12 +30,12 @@ from pathlib import Path
 
 import numpy as np
 
-from . import db, kinds, meaning, ocr
+from . import ai, db, kinds, meaning, ocr, suggest
 
 BATCH = 4  # one photo takes as long as in a larger group, and a search waits less
 
 _SKIP_DIR = re.compile(
-    r"^(dcim|camera|camera ?roll|100andro|\d{3}apple|\d{3}media|pictures?|photos?|images?|img|"
+    r"^(dcim|sd ?card\d*|camera|camera ?roll|100andro|\d{3}apple|\d{3}media|pictures?|photos?|images?|img|"
     r"снимки|картинки|screenshots?|whatsapp.*|viber.*|telegram.*|downloads?|сваляния|backups?|"
     r"media|sent|private|misc|other|new folder|нова папка|untitled|exports?|.*cameraexport|"
     r"thumbnails?|\.thumbnails|originals?|edited)$",
@@ -215,7 +213,7 @@ PRIORITY = ("file", "text", "folder", "auto")
 
 
 def _replace(conn, source: str, pairs: Found) -> int:
-    """Swap all tags of one automatic source for a fresh set.
+    """Swap all tags of one automatic source for a fresh set. Only what is different is written.
 
     A tag that a lower-priority source already put on the photo is taken over,
     so the result does not depend on which source ran last time.
@@ -223,18 +221,27 @@ def _replace(conn, source: str, pairs: Found) -> int:
     weaker = PRIORITY[PRIORITY.index(source) + 1:]
     tag_ids: dict[str, int] = {}
     with conn:
-        conn.execute("DELETE FROM image_tags WHERE source = ?", (source,))
-        for (_, tag) in pairs:
+        now = {(r[0], r[1]): (r[2], r[3], r[4]) for r in conn.execute(
+            "SELECT it.image_id, t.name, it.score, it.note, it.tag_id FROM image_tags it JOIN tags t ON t.id = it.tag_id WHERE it.source = ?", (source,))}
+        conn.executemany("DELETE FROM image_tags WHERE image_id = ? AND tag_id = ?", [(i, now[i, t][2]) for i, t in now.keys() - pairs.keys()])
+        fresh = {key: to for key, to in pairs.items() if key not in now or not _same(now[key], to)}
+        for (_, tag) in fresh:
             if tag not in tag_ids:
                 tag_ids[tag] = db._tag_id(conn, tag)
         conn.executemany(
             "INSERT INTO image_tags(image_id, tag_id, source, score, note) "
             "SELECT ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM rejected WHERE image_id = ? AND tag_id = ?) "
             "ON CONFLICT(image_id, tag_id) DO UPDATE SET source = excluded.source, score = excluded.score, "
-            f"note = excluded.note WHERE image_tags.source IN ({','.join('?' * len(weaker)) or 'NULL'})",
-            [(i, tag_ids[t], source, s, n, i, tag_ids[t], *weaker) for (i, t), (s, n) in pairs.items()],
+            f"note = excluded.note WHERE image_tags.source IN ({','.join('?' * (1 + len(weaker)))})",
+            [(i, tag_ids[t], source, s, n, i, tag_ids[t], source, *weaker) for (i, t), (s, n) in fresh.items()],
         )
     return len(pairs)
+
+
+def _same(was: tuple, to: tuple[float | None, str | None]) -> bool:
+    """Is there nothing to write? A chance that moves by less than one in a hundred looks the same on the page."""
+    (a, note, *_), (b, other) = was, to
+    return note == other and (a == b or a is not None and b is not None and abs(a - b) < 0.01)
 
 
 def _note_split(conn, on: str) -> None:
@@ -249,8 +256,29 @@ def _note_split(conn, on: str) -> None:
         conn.executemany("INSERT OR REPLACE INTO settings(key, value) VALUES (?, ?)", [("by_kind_was", on), ("by_kind_dropped", str(n))])
 
 
-def retag(conn, model=None) -> dict:
-    """Recompute automatic tags. Without a model only folder tags are refreshed."""
+def suggested_by(conn) -> str:
+    """Which way has made the suggestions of the documents that are there now: suggest.VERSION, or "" for the older ways,
+    whose percents promise more than they keep."""
+    row = conn.execute("SELECT value FROM settings WHERE key = 'suggested_by'").fetchone()
+    return row[0] if row else ""
+
+
+def _document_tags(conn, settings: dict, models, look: str) -> Found | None:
+    """What suggest.py says about the documents and the other images. None when it cannot be used: it needs the vectors of the search by meaning."""
+    if not all(settings[key] == "1" for key in ("by_kind_enabled", "text_learn_enabled", "meaning_enabled")):
+        return None
+    try:
+        return suggest.suggestions(conn, models, look, float(settings["suggest_chance"]))
+    except Exception:  # a model that cannot be loaded must not leave the documents without tags
+        logging.getLogger(__name__).exception("tags of the documents")
+        return None
+
+
+def retag(conn, model=None, models=None) -> dict:
+    """Recompute automatic tags. Without a model only folder and text tags are refreshed.
+    models: where the models are borrowed that a new name of a tag needs (models.py)."""
+    settings = db.get_settings(conn)
+    stats = {"folder": 0, "auto": 0, "text": 0, "file": 0}
     settings = db.get_settings(conn)
     stats = {"folder": 0, "auto": 0, "text": 0, "file": 0}
     if model is not None:
@@ -260,15 +288,25 @@ def retag(conn, model=None) -> dict:
     read = ocr.tagged_by_model(conn)
     with conn:  # also without a model, when the suggestions from the looks are not computed again
         conn.executemany("DELETE FROM image_tags WHERE source = 'auto' AND image_id = ?", [(i,) for i in read])
-    text: Found = ocr.learned_text_tags(conn, settings) if settings["text_learn_enabled"] == "1" else {}
+    text = _document_tags(conn, settings, models, model.name if model is not None else models.look if models is not None else ai.DEFAULT_MODEL)
+    by = "" if text is None else suggest.VERSION
+    if text is None:
+        text = ocr.learned_text_tags(conn, settings) if settings["text_learn_enabled"] == "1" else {}
     text.update(ocr.text_tags(conn))  # a rule is certain, so it wins
+    if by != suggested_by(conn):
+        with conn:  # until all are written, the page must not take the old percents for chances
+            conn.execute("INSERT OR REPLACE INTO settings(key, value) VALUES ('suggested_by', '')")
     stats["text"] = _replace(conn, "text", text)
+    if by != suggested_by(conn):
+        with conn:
+            conn.execute("INSERT OR REPLACE INTO settings(key, value) VALUES ('suggested_by', ?)", (by,))
     folders = folder_tags(conn) if settings["folder_enabled"] == "1" else {}
     stats["folder"] = _replace(conn, "folder", {k: (None, "от името на папката") for k in folders})
     if model is not None:
         ids, X = load_embeddings(conn, model.name)
         if settings["by_kind_enabled"] == "1" and len(ids):
-            documents = [r[0] for r in conn.execute("SELECT id FROM images WHERE kind = 'document'")]
+            # suggest.py has asked also how the other images look
+            documents = [r[0] for r in conn.execute(f"SELECT id FROM images WHERE kind {"!= 'photo'" if by else "= 'document'"}")]
             keep = ~np.isin(ids, documents)
             ids, X = ids[keep], X[keep]
         auto: Found = {}
@@ -423,7 +461,7 @@ class AutoTagger:
                 if self._interrupt.is_set():
                     continue
                 self._set(state="tagging", message="Поставяне на тагове…")
-                stats = retag(conn, model)
+                stats = retag(conn, model, self.models)
                 if model is None:
                     self._set(state="disabled", message="Разпознаването на снимките е изключено")
                 else:

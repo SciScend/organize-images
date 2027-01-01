@@ -327,6 +327,8 @@ label.setting { grid-template-columns: minmax(0, 1fr) auto; cursor: pointer; }
 @media (max-width: 640px) {
   #kinds { flex: 1 0 100%; }
   #kinds button { flex: 1 1 auto; padding: 0 6px; }
+  #chance { flex: 1 0 100%; }
+  #chance button { flex: 1 1 auto; padding: 0 6px; }
   .viewhead h1 { font-size: var(--t-l); }
   .viewhead:has(#byTag:not([hidden])) .titles { flex: 1 0 100%; flex-direction: row; align-items: baseline; gap: var(--s2); }
   .titles.like { flex-direction: row; gap: var(--s2); }

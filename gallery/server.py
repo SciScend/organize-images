@@ -434,7 +434,9 @@ def make_handler(db_path: Path, thumbs: Path, session: Session):
             if mode not in ("exact", "meaning"):
                 raise Problem("Непознат начин на търсене")
             view = {"untagged": qs.get("untagged") == "1", "review": qs.get("review") == "1", "check_text": qs.get("check_text") == "1",
-                    "folder": session.scope, "kind": kind, "suggest": qs.get("suggest", "")}
+                    "folder": session.scope, "kind": kind, "suggest": qs.get("suggest", ""), "chance": qs.get("chance", "")}
+            if view["chance"] not in db.CHANCES:
+                raise Problem("Непозната група предложения")
             part = {"offset": self._number(qs.get("offset", 0), "номер"), "limit": min(self._number(qs.get("limit", 200), "брой"), 1000)}
             description, filters = db.split_query(q)
             if not any(map(str.isalnum, description)):
@@ -499,10 +501,13 @@ def make_handler(db_path: Path, thumbs: Path, session: Session):
                     ids, tags = self._ids(conn, body), self._tag_list(body)
                     if not tags and path != "/api/tags/confirm":  # confirming without a tag is for all of them
                         raise Problem("Въведете таг")
+                    chance = body.get("chance", "")  # of the suggestions only the "sure" ones, or the ones to "check"
+                    if chance not in db.CHANCES:
+                        raise Problem("Невалидни данни")
                     label, act = {
                         "/api/tags/add": ("добавяне", db.add_tags),
                         "/api/tags/remove": ("махане", db.remove_tags),
-                        "/api/tags/confirm": ("потвърждаване", db.confirm_auto),
+                        "/api/tags/confirm": ("потвърждаване", lambda *a: db.confirm_auto(*a, chance=chance)),
                         "/api/tags/unconfirm": ("връщане за преглед", db.unconfirm_auto),
                     }[path]
                     return self._changed(conn, f"{label}: {', '.join(tags)}" if tags else label, ids, tags or None,

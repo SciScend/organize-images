@@ -1,6 +1,6 @@
 // The opened photo: showing, zooming and turning it, its tags, and the text read from it.
 import { $, api, ask, btn, dateText, el, fail, icon, keepFocus, note, number, sentence, splitTags, store, toast } from "/static/ui.js";
-import { changeKind, changeTags, focusPhoto, imageUrl, loadMore, photoTag, requestOcr, rotate, showSimilar, sizeOf, state, suggestionRows, thumbUrl, undo } from "/static/gallery.js";
+import { changeKind, changeTags, focusPhoto, group, imageUrl, loadMore, otherGroup, pending, photoTag, requestOcr, rotate, showSimilar, sizeOf, state, suggestionRows, thumbUrl, undo } from "/static/gallery.js";
 import { ocrInfo, pollSoon } from "/static/status.js";
 
 const open = () => state.guest || state.items[state.viewIndex];
@@ -46,13 +46,13 @@ async function nextToReview() {
   const from = state.viewIndex;
   let i = from + 1;
   for (;;) {
-    while (i < state.items.length && !state.items[i].auto.length) i++;
+    while (i < state.items.length && !pending(state.items[i]).length) i++;
     if (i < state.items.length || state.done || state.failed) break;
     await loadMore();
     if (state.viewIndex !== from) return;  // moved on meanwhile
   }
-  if (i >= state.items.length) i = state.items.findIndex((it) => it.auto.length);  // some were left behind
-  if (i < 0) { await closeViewer(); return toast("Всички предложения са прегледани"); }
+  if (i >= state.items.length) i = state.items.findIndex((it) => pending(it).length);  // some were left behind
+  if (i < 0) { await closeViewer(); return toast({ "": "Всички предложения са прегледани", sure: "Сигурните предложения са прегледани", check: "Предложенията за проверка са прегледани" }[group()]); }
   state.viewIndex = i; state.guest = null; pick = 0; renderViewer();
 }
 let slow, shown = null;
@@ -119,16 +119,17 @@ export function loadAgain() {
 export function renderViewerTags() {
   const it = open();
   if (!it) return;
-  const mine = it.tags.filter((t) => !it.auto.includes(t));
+  const mine = it.tags.filter((t) => !it.auto.includes(t)), waiting = pending(it);
   keepFocus($("vTags"), () => $("vTags").replaceChildren(...(mine.length
     ? mine.map((t) => photoTag(it, t, { onRemove: () => changeTags("remove", [it.id], [t]) }))
     : [el("span", { className: "muted small" }, it.auto.length ? "Още няма потвърдени тагове." : "Няма тагове.")])), () => $("vTag"));
   keepFocus($("vSuggest"), () => {
-    $("vSuggest").hidden = !it.auto.length; $("vConfirm").hidden = it.auto.length < 2;
-    pick = Math.max(0, Math.min(pick, it.auto.length - 1));
-    const rows = suggestionRows(it, (action, t) => { pick = it.auto.indexOf(t); return answer(action); });
+    $("vSuggest").hidden = !it.auto.length; $("vConfirm").hidden = waiting.length < 2;
+    pick = Math.max(0, Math.min(pick, waiting.length - 1));
+    const rows = suggestionRows(it, (action, t) => { pick = waiting.indexOf(t); return answer(action); });
     if (rows[pick]) rows[pick].classList.add("now");
     $("vSuggestions").replaceChildren(...rows);
+    $("vOther").replaceChildren(...[otherGroup(it)].filter(Boolean));
   }, () => $("viewer"));
 }
 // The marked suggestion is answered with Y and N, and every one with its buttons. When the last one is answered in "За преглед",
@@ -136,13 +137,14 @@ export function renderViewerTags() {
 let pick = 0, answering = false;
 async function answer(action) {
   const it = open();
-  if (answering || !it.auto.length) return;
+  const waiting = pending(it);
+  if (answering || !waiting.length) return;
   answering = true;
-  const tags = action === "all" ? [] : [it.auto[pick]];
+  const tags = action === "all" ? [] : [waiting[pick]];
   try {
-    const n = it.auto.length, done = await changeTags(action === "remove" ? "remove" : "confirm", [it.id], tags);
+    const n = waiting.length, done = await changeTags(action === "remove" ? "remove" : "confirm", [it.id], tags);
     if (!done) return;
-    const last = open() === it && !it.auto.length && state.view === "review";  // the next photo hides what was done
+    const last = open() === it && !pending(it).length && state.view === "review";  // the next photo hides what was done
     if (action === "all" || (last && action === "confirm")) {
       toast(tags.length ? `Потвърдено: ${tags[0]} (${it.name})` : `${n === 1 ? "Потвърден 1 таг" : `Потвърдени ${number(n)} тага`}: ${it.name}`, { action: "Отмени", run: () => undo(done.undo) });
     }
@@ -241,7 +243,7 @@ function scrollToFound(top) {
   const panel = document.querySelector(".vpanel");
   panel.scrollTop += top - panel.getBoundingClientRect().top - panel.clientHeight / 3;
 }
-const METHOD = { tesseract: "Tesseract", manual: "написан на ръка" };
+const METHOD = { tesseract: "Tesseract", ppocr: "прочетен от програмата", manual: "написан на ръка" };
 function origin(t) {
   const m = t.meta || {};
   if (!t.file) return el("p", { className: "muted small" }, `Прочетен с ${t.reader.startsWith("ppocr") ? "PP-OCR" : "Tesseract"}.`);
@@ -461,7 +463,7 @@ export function viewerKey(e) {
   else if (e.code === "KeyC") run(() => answer("all"));
   else if (e.code === "KeyY") run(() => answer("confirm"));
   else if (e.code === "KeyN") run(() => answer("remove"));
-  else if (!e.shiftKey && (e.key === "ArrowDown" || e.key === "ArrowUp") && open().auto.length > 1) run(() => { pick += e.key === "ArrowDown" ? 1 : -1; renderViewerTags(); });
+  else if (!e.shiftKey && (e.key === "ArrowDown" || e.key === "ArrowUp") && pending(open()).length > 1) run(() => { pick += e.key === "ArrowDown" ? 1 : -1; renderViewerTags(); });
   else if (e.key === "+" || e.key === "=") run(() => zoomBy(1.5));
   else if (e.key === "-" || e.key === "_") run(() => zoomBy(1 / 1.5));
   else if (e.key === "0") run(resetZoom);

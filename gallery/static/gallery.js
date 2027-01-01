@@ -1,5 +1,5 @@
 // The gallery screen: list of photos, views, tags and folders at the side, selected photos.
-import { $, allButton, api, btn, busy, bytesText, dialog, el, emptyState, fail, folderNames, icon, keepFocus, note, number, percent, photos, plural, quoted, sentence, session, shortPlace, sourceText, splitTags, tag, toast } from "/static/ui.js";
+import { $, allButton, api, btn, busy, bytesText, chanceText, dialog, el, emptyState, fail, folderNames, icon, isLow, keepFocus, note, number, percent, photos, plural, quoted, sentence, session, shortPlace, sourceText, splitTags, tag, toast } from "/static/ui.js";
 import { openViewer, renderViewer, renderViewerCopies, renderViewerKind, renderViewerTags, showInViewer, textDirty } from "/static/viewer.js";
 import { downloadText, finding, poll, pollSoon, searchInfo } from "/static/status.js";
 
@@ -10,6 +10,7 @@ export const state = {
   view: "", kind: "", selected: new Map(), lastClicked: null, viewIndex: -1, tags: [], folders: null, counts: {}, marks: [],
   screen: "",   // "tags" while the tags are put in order (tags.js) over the photos
   suggest: "",  // the tag of the review by tag
+  chance: "",   // which suggestions the review shows: all, the "sure" ones, or the ones to "check"
   like: null,   // the photo whose similar ones are shown
   before: null, // the list that was there before the similar ones: { view, kind, q, id }
   guest: null,  // an opened copy of a photo that is not in the list itself; viewIndex stays on the photo in the list
@@ -29,6 +30,11 @@ const NONE_OF_KIND = { photo: ["image", "Тук няма обикновени с
 
 // Where the two groups of a search by meaning meet: before it are the sure photos, after it the near ones. 0 when there is one group.
 const meet = () => (state.found.sure < state.total ? state.found.sure || 0 : 0);
+const CHANCE = { sure: "Сигурни", check: "За проверка" };
+const NONE_LEFT = { "": "Няма предложения за преглед", sure: "Няма сигурни предложения", check: "Няма предложения за проверка" };
+export const group = () => (state.view === "review" && !state.suggest && !state.like ? state.chance : "");
+// the suggestions that wait here: in a group of the review only its own ones are seen, answered and confirmed
+export const pending = (it) => (group() ? it.auto.filter((t) => it.info[t].sure === (group() === "sure")) : it.auto);
 const roomy = () => state.view === "review" && !state.suggest;  // big cards with every suggestion
 
 // ---------------------------------------------------------------- list
@@ -36,6 +42,7 @@ function query() {
   const p = new URLSearchParams({ q: $("q").value, sort: $("sort").value });
   if (!state.like && !state.suggest) p.set("mode", state.how);  // these two are lists of their own
   if (state.view) p.set(state.view, "1");
+  if (group()) p.set("chance", group());
   if (state.suggest) p.set("suggest", state.suggest);
   if (state.like) p.set("like", state.like.id);
   if (state.kind) p.set("kind", state.kind);
@@ -125,14 +132,15 @@ export function renderCount() {
   const clear = btn({ label: "Изчисти търсенето", icon: "x", onclick: () => search("") });
   const kinds = btn({ label: "Покажи всички видове", icon: "images", onclick: () => setKind("") });
   const all = btn({ label: q ? "Търси във всички снимки" : "Покажи всички снимки", icon: "images", onclick: () => { chooseKind(""); setView(""); } });
-  const actions = kind ? [kinds, all] : [all];
-  const inside = [state.view && VIEWS[state.view], state.kind && KIND[state.kind]].filter(Boolean).map((x) => `"${x}"`).join(" и ");
+  const others = btn({ label: "Покажи всички предложения", icon: "list-checks", onclick: () => setChance("") });
+  const actions = [group() && others, kind && kinds, all].filter(Boolean);
+  const inside = [state.view && VIEWS[state.view], group() && CHANCE[group()], state.kind && KIND[state.kind]].filter(Boolean).map((x) => `"${x}"`).join(" и ");
   if (state.like && !q && !state.kind) showEmpty({ icon: "images", title: "Няма подобни снимки", text: "Сравняват се само снимките, които програмата вече е разгледала.",
     actions: [btn({ label: backText(), icon: "arrow-left", onclick: endSimilar })] });
   else if (q) showEmpty({ icon: "search", title: `Няма снимки за ${quoted(q)}`,
     text: inside ? `Търси се само в ${inside}.` : "Опитайте с по-кратка дума или с друг таг.", actions: inside ? [clear, all] : [clear] });
   else if (state.view === "untagged") showEmpty({ icon: "tag", title: kind ? `Няма ${kind} без тагове` : "Всички снимки имат тагове", text: only, actions });
-  else if (state.view === "review") showEmpty({ icon: "list-checks", title: kind ? `Няма ${kind} за преглед` : "Няма предложения за преглед", text: `${only}Новите предложения ще се появят тук.`, actions });
+  else if (state.view === "review") showEmpty({ icon: "list-checks", title: kind && !group() ? `Няма ${kind} за преглед` : NONE_LEFT[group()], text: `${only}Новите предложения ще се появят тук.`, actions });
   else if (state.view === "check_text") showEmpty({ icon: "file-text", title: kind ? `Няма ${kind} с текст за проверка` : "Няма текст за проверка", text: `${only}Тук идват текстовете, които са отбелязани за проверка.`, actions });
   else if (state.view === "duplicates") showEmpty({ icon: "copy", title: kind ? `Няма дублирани ${kind}` : "Няма дублирани файлове",
     text: only + (finding() ? "Файловете още се сравняват. Каквото се намери, ще се появи тук." : "Тук идват файловете с напълно еднакво съдържание, които са на повече от едно място в отворените папки."), actions });
@@ -148,6 +156,8 @@ function renderTitle() {
   h.parentNode.classList.toggle("like", like);
   $("likeStop").hidden = !like;
   const { mode } = state.found;
+  $("chance").hidden = state.view !== "review" || like || !!state.suggest;
+  $("chance").querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", b.dataset.chance === state.chance));
   $("searchMode").hidden = !mode || like || !!state.suggest || state.view === "duplicates";
   $("searchMode").querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", b.dataset.how === state.how));
   $("sort").hidden = like || mode === "meaning";  // the nearest is first
@@ -159,7 +169,8 @@ function countText() {
   const { mode, sure, without, ready } = state.found;
   if (mode !== "meaning") return photos(state.total);
   const near = state.total - sure;
-  const said = [[sure && plural(sure, "сигурна", "сигурни"), near && plural(near, "близка", "близки")].filter(Boolean).join(", ") || photos(0)];
+  const [one, many] = state.view === "review" ? ["намерена", "намерени"] : ["сигурна", "сигурни"];  // there "sure" is said of the tags
+  const said = [[sure && plural(sure, one, many), near && plural(near, "близка", "близки")].filter(Boolean).join(", ") || photos(0)];
   if (without === "loading") said.push("Още се търси по смисъл");
   else if (!without && ready.done < ready.total) said.push(`Още се подготвят ${number(ready.total - ready.done)} от ${number(ready.total)} текста`);
   return said.join(". ");
@@ -233,9 +244,10 @@ function chooseKind(kind) {
   loadTags().catch(() => {});
 }
 export function setKind(kind) { chooseKind(kind); return reload(); }
+function setChance(chance) { state.chance = chance; syncSelection(); return reload(); }
 
 // ---------------------------------------------------------------- the similar photos, and back
-const listNow = () => ({ view: state.view, kind: state.kind, q: $("q").value, how: state.how });
+const listNow = () => ({ view: state.view, kind: state.kind, q: $("q").value, how: state.how, chance: state.chance });
 const backText = () => (state.before.q ? "Обратно към търсенето" : `Обратно към "${!state.before.view && state.before.kind ? KIND[state.before.kind] : VIEWS[state.before.view]}"`);
 export async function showSimilar(it) {
   state.before = state.like ? state.before : { ...listNow(), id: it.id };
@@ -262,7 +274,7 @@ function keepList() {
 export function restoreList() {
   const was = JSON.parse(session.get("list") || "null");
   if (!was || !state.folders || was.folders.join("\n") !== state.folders.join("\n")) return;
-  state.view = was.view; state.kind = was.kind; $("q").value = was.q; $("sort").value = was.sort; state.how = was.how || "meaning";
+  state.view = was.view; state.kind = was.kind; $("q").value = was.q; $("sort").value = was.sort; state.how = was.how || "meaning"; state.chance = was.chance || "";
 }
 
 // Another screen in the place of the photos. They keep their layout and scroll position behind it.
@@ -300,7 +312,7 @@ function renderViews() {
   $("openTags").setAttribute("aria-current", state.screen === "tags");
   renderTitle();
   document.querySelector("#views [data-view=check_text]").hidden = state.kind === "photo" && state.view !== "check_text" && !state.counts.check_text;
-  document.querySelectorAll("#views [data-count]").forEach((s) => { const n = state.counts[s.dataset.count]; s.textContent = n == null ? "" : number(n); });
+  document.querySelectorAll(":is(#views, #chance) [data-count]").forEach((s) => { const n = state.counts[s.dataset.count]; s.textContent = n == null ? "" : number(n); });
 }
 
 // ---------------------------------------------------------------- the grid
@@ -433,14 +445,19 @@ function cardTags(it) {
 }
 // the suggestions of a photo as a list with the two answers; also used in the opened photo
 export function suggestionRows(it, answer = (action, t) => changeTags(action, [it.id], [t])) {
-  return it.auto.map((t) => {
+  return pending(it).map((t) => {
     const info = it.info[t], pct = percent(info);
     return el("li", {}, el("div", { className: "what" }, el("strong", {}, t),
-      pct != null && el("span", { className: "n" + (pct < 65 ? " low" : ""), title: `Увереност ${pct}%${pct < 65 ? ", ниска" : ""}` }, `${pct}%`),
+      pct != null && el("span", { className: "n" + (isLow(info) ? " low" : ""), title: chanceText(info) }, `${pct}%`),
       el("span", { className: "why" }, sourceText(info))),
       btn({ icon: "check", small: true, title: `Потвърди: ${t}`, "data-key": `ok:${t}`, onclick: () => answer("confirm", t) }),
       btn({ icon: "x", small: true, title: `Отхвърли: ${t}. Няма да се предложи пак за тази снимка`, "data-key": `no:${t}`, onclick: () => answer("remove", t) }));
   });
+}
+// in a group of the review: that the same photo has suggestions in the other one too
+export function otherGroup(it) {
+  const n = it.auto.length - pending(it).length;
+  return n > 0 && el("p", { className: "muted small" }, group() === "sure" ? `Още ${number(n)} за проверка` : `Още ${plural(n, "сигурно", "сигурни")}`);
 }
 // in the review by tag: why it is suggested, or that it was answered in the opened photo
 function answerPart(it) {
@@ -449,10 +466,11 @@ function answerPart(it) {
   return el("div", { className: "why" }, pct != null && `${pct}% `, sourceText(info));
 }
 function reviewPart(it) {
-  const mine = it.tags.filter((t) => !it.auto.includes(t));
+  const mine = it.tags.filter((t) => !it.auto.includes(t)), open = pending(it).length;
   return el("div", {},
-    it.auto.length ? el("ul", { className: "suggestions", "aria-label": "Предложения" }, suggestionRows(it)) : el("div", { className: "done" }, icon("check", "s"), "Прегледана"),
-    it.auto.length > 1 && btn({ label: "Потвърди всички", icon: "check-check", small: true, kind: "all", "data-key": "all:", onclick: () => changeTags("confirm", [it.id], []) }),
+    open ? el("ul", { className: "suggestions", "aria-label": "Предложения" }, suggestionRows(it)) : el("div", { className: "done" }, icon("check", "s"), "Прегледана"),
+    open > 1 && btn({ label: group() === "sure" ? "Потвърди сигурните" : "Потвърди всички", icon: "check-check", small: true, kind: "all", "data-key": "all:", onclick: () => changeTags("confirm", [it.id], []) }),
+    otherGroup(it),
     mine.length ? el("div", { className: "tags" }, mine.map((t) => photoTag(it, t))) : null);
 }
 function refreshCard(it) {
@@ -546,8 +564,11 @@ export function syncSelection() {
   // the tags of the selected photos, with how many of them have each one
   const count = new Map(), waiting = new Map();
   const add = (m, t) => m.set(t, (m.get(t) || 0) + 1);
-  for (const it of state.selected.values()) { it.tags.forEach((t) => add(count, t)); it.auto.forEach((t) => add(waiting, t)); }
+  for (const it of state.selected.values()) { it.tags.forEach((t) => add(count, t)); pending(it).forEach((t) => add(waiting, t)); }
   $("bulkConfirm").disabled = !waiting.size;
+  const sure = group() === "sure";
+  $("bulkConfirm").querySelector(".longer").textContent = sure ? " сигурните" : " предложенията";
+  $("bulkConfirm").title = sure ? "Потвърди сигурните предложения на избраните снимки. Другите остават за преглед" : "Потвърди предложенията на избраните снимки";
   const list = [...count].sort((a, b) => b[1] - a[1]).map(([t, k]) => ({ t, k, w: waiting.get(t) }));
   drawTags(list);
   drawAllTags(list);
@@ -639,7 +660,7 @@ const DONE = { add: "Добавено", remove: "Махнато", confirm: "По
 export async function changeTags(action, ids, tags) {
   if (!ids.length || (!tags.length && action !== "confirm")) return;
   try {
-    const data = await api(`/api/tags/${action}`, { ids, tags });
+    const data = await api(`/api/tags/${action}`, { ids, tags, ...(action === "confirm" && { chance: group() }) });
     applyTags(data.tags);
     // one photo: only what disappears needs words, the rest is seen on the photo
     if (ids.length > 1 || action === "remove") {
@@ -904,4 +925,5 @@ $("byTag").onchange = (e) => reviewTag(e.target.value);
 $("decideStop").onclick = () => { $("byTag").focus(); reviewTag(""); };
 $("decideOk").onclick = decide;
 // while the list is loading there is nothing to open yet
-$("startReview").onclick = () => { if (state.items.length) openViewer(Math.max(0, state.items.findIndex((it) => it.auto.length))); };
+$("startReview").onclick = () => { if (state.items.length) openViewer(Math.max(0, state.items.findIndex((it) => pending(it).length))); };
+$("chance").addEventListener("click", (e) => { const b = e.target.closest("[data-chance]"); if (b && b.dataset.chance !== state.chance) setChance(b.dataset.chance); });

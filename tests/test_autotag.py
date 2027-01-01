@@ -110,6 +110,8 @@ class AutoTagTest(unittest.TestCase):
             autotag.folder_tag_names(str(self.pics / "DCIM" / "Camera" / "2023-07-01 Море" / "g1.jpg"), roots),
             ["море"],
         )
+        # and so is the memory of a phone
+        self.assertEqual(autotag.folder_tag_names(str(self.pics / "sdcard" / "DCIM" / "r1.jpg"), [str(self.pics / "sdcard")]), [])
 
     def test_vocab_and_folder_tags(self):
         autotag.retag(self.conn, self.model)

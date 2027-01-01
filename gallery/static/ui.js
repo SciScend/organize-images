@@ -119,13 +119,16 @@ export function allButton(button, on, none = "Откажи избора", all = 
 const SOURCE = { auto: "разпознато от модела", folder: "от името на папката", text: "по текста на снимката", file: "от файла с текста" };
 export const sourceText = (info) => (info ? info.note || SOURCE[info.source] || "" : "");
 export const percent = (info) => (info && info.score != null ? Math.round(info.score * 100) : null);
+// The number of a photo says how well a word fits it. The one of a document is the measured chance that the tag is right.
+export const isLow = (info) => (info.source === "auto" ? percent(info) < 65 : !info.sure);
+export const chanceText = (info) => `Увереност ${percent(info)}%${!isLow(info) ? "" : info.source === "auto" ? ", ниска" : ", за проверка"}`;
 // tag("вила", { suggest, info, count, onMain, mainTitle, onOk, okTitle, onRemove, removeTitle })
 export function tag(name, o = {}) {
   const pct = percent(o.info);
   const inner = [el("span", { className: "name" }, name),
-    pct != null && el("span", { className: "n" + (pct < 65 ? " low" : "") }, `${pct}%`),
+    pct != null && el("span", { className: "n" + (isLow(o.info) ? " low" : "") }, `${pct}%`),
     o.count != null && el("span", { className: "n" }, String(o.count))];
-  const title = [o.suggest && o.info && `Предложение: ${sourceText(o.info)}`, pct != null && `Увереност ${pct}%${pct < 65 ? ", ниска" : ""}`, o.mainTitle]
+  const title = [o.suggest && o.info && `Предложение: ${sourceText(o.info)}`, pct != null && chanceText(o.info), o.mainTitle]
     .filter(Boolean).join("\n");
   const act = (name2, t, run, key) => el("button", { type: "button", className: "act", title: t, "aria-label": `${t}: ${name}`, "data-key": `${key}:${name}`, onclick: run }, icon(name2, "s"));
   return el("span", { className: "tag" + (o.suggest ? " suggest" : ""), title: title || name },

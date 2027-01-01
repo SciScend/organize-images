@@ -300,7 +300,7 @@ def _tag_only(args) -> int:
         with models.use("text") as text:
             meaning.usual(conn, text)
             meaning.embed_texts(conn, text, said)
-    stats = retag(conn, model)
+    stats = retag(conn, model, models)
     print(f"Обработени {n} снимки. Автоматични тагове: {stats['auto']}, от папки: {stats['folder']}, "
           f"по текста: {stats['text']}, от прочетени документи: {stats['file']}.")
     conn.close()

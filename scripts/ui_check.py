@@ -46,10 +46,10 @@ THEMES = ["light", "dark"]
 BOTH_AT = {"1440x900", "390x844"}  # a run of everything looks at the dark theme only here: the colors are the same in every size
 TEXT, EDGE = 4.5, 3.0  # the least contrast of texts and icons, and of field borders and focus (docs/ui-design.md)
 STATES_AT = "1440x900"  # here every kind of button is also measured under the pointer and with the focus
-TOUCHED = {"start-known", "start-choose-folder", "gallery", "search-groups", "search-no-models", "gallery-side", "view-review", "view-review-by-tag", "select-one", "tags", "tags-picked",
+TOUCHED = {"start-known", "start-choose-folder", "gallery", "search-groups", "search-no-models", "gallery-side", "view-review", "view-review-sure", "view-review-by-tag", "select-one", "tags", "tags-picked",
            "tag-photos", "viewer-many-tags", "text-to-check", "settings-suggestions", "settings-rules", "settings-search", "help-window"}  # enough for the size of every button
 ZOOM = "720x450"       # what is left of 1440x900 when the browser is zoomed to 200%
-ZOOMED = {"start-known", "gallery", "search-groups", "search-no-models", "gallery-side", "view-review", "view-review-by-tag", "select-all", "tags", "tags-picked", "tags-merge",
+ZOOMED = {"start-known", "gallery", "search-groups", "search-no-models", "gallery-side", "view-review", "view-review-sure", "view-review-by-tag", "select-all", "tags", "tags-picked", "tags-merge",
           "tag-photos", "viewer-long-text", "text-to-check", "settings-rules", "settings-data", "help-window"}
 BESIDE = 120           # px between two bars that run next to each other
 UNDER = 200            # px between two bars one under the other in the same column
@@ -208,7 +208,7 @@ def seed(work: Path) -> None:
         conn.executemany("INSERT INTO text_rules(words, tag) VALUES (?, ?)", [
             ("ЕВН, електроенергия", "ток"), ("топлофикация, парно, топлинна енергия, радиатор", "парно"), (MANY_WORDS, LONG_WORD),
             *[(f"дума {k}, друга дума {k}", names[k * 3]) for k in range(9)]])
-        conn.executemany("INSERT OR REPLACE INTO settings(key, value) VALUES (?, ?)", [("opus_enabled", "1"), ("ocr_enabled", "1")])
+        conn.executemany("INSERT OR REPLACE INTO settings(key, value) VALUES (?, ?)", [("opus_enabled", "1"), ("ocr_enabled", "1"), ("suggested_by", "signals")])
     check = conn.execute("SELECT path FROM images WHERE id = ?", (ids["Проверка на текст.jpg"],)).fetchone()[0]
     for root, body in ((ocr.texts_root(conn), long_text[:1800]), (None, long_text[:900])):
         f = ocr.text_file(root, check) if root else verify.previous_file(data / "gallery.db", check)
@@ -848,6 +848,37 @@ def view_review(w):
 
 
 @screen()
+def view_review_sure(w):
+    """Only the sure suggestions are seen, and three clicks accept them."""
+    w.go()
+    w.view("review")
+    w.click("#chance [data-chance=sure]")
+    w.p.wait_for_selector("#chance [data-chance=sure][aria-pressed=true]")
+    w.click("#selAll")
+    w.p.wait_for_function("() => !document.querySelector('#bulkConfirm').disabled")
+    seen = w.p.evaluate("[...document.querySelectorAll('#grid .suggestions .n')].filter((n) => n.classList.contains('low')).length")
+    assert not seen, f"{seen} unsure suggestions among the sure ones"
+
+
+@screen()
+def view_review_to_check(w):
+    w.go()
+    w.view("review")
+    w.click("#chance [data-chance=check]")
+    w.p.wait_for_selector("#chance [data-chance=check][aria-pressed=true]")
+    w.search("Договор")
+
+
+@screen()
+def view_review_none_sure(w):
+    w.go()
+    w.view("review")
+    w.click("#kinds [data-kind=photo]")
+    w.click("#chance [data-chance=sure]")
+    w.p.wait_for_selector("#empty:not([hidden])")
+
+
+@screen()
 def view_review_many(w):
     w.go()
     w.view("review")
@@ -1134,6 +1165,16 @@ def viewer_review(w):
     w.view("review")
     w.click("#startReview")
     w.p.wait_for_selector("#vText > *")
+
+
+@screen()
+def viewer_review_sure(w):
+    w.go()
+    w.view("review")
+    w.click("#chance [data-chance=sure]")
+    w.search("Младост")
+    w.click("#startReview")
+    w.p.wait_for_selector("#vOther p")
 
 
 @screen()

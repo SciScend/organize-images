@@ -75,6 +75,11 @@
     </div>
     <div class="viewhead">
       <div class="titles"><h1 id="viewTitle">Всички снимки</h1><button class="btn quiet only s" id="likeStop" type="button" hidden><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button><span class="muted" id="count" role="status"></span></div>
+      <div class="segment" id="chance" role="group" aria-label="Кои предложения" hidden>
+        <button type="button" data-chance="" title="Всички предложения">Всички <span class="n" data-count="review"></span></button>
+        <button type="button" data-chance="sure" title="Предложенията с шанс поне 80% и таговете от прочетен документ. От 10 са верни 9">Сигурни <span class="n" data-count="sure"></span></button>
+        <button type="button" data-chance="check" title="Останалите: по-малко сигурни или без измерен шанс">За проверка <span class="n" data-count="check"></span></button>
+      </div>
       <select class="field" id="byTag" aria-label="Преглед по таг" title="Всички снимки с едно предложение наведнъж" hidden></select>
       <button class="btn primary" id="startReview" type="button" title="Снимка по снимка, само с клавишите" hidden><svg class="icon" aria-hidden="true"><use href="#i-list-checks"/></svg><span>Преглед един по един</span></button>
       <button class="btn quiet" id="selAll" type="button" title="Избери всички" aria-label="Избери всички"><svg class="icon" aria-hidden="true"><use href="#i-square"/></svg><span>Избери всички</span></button>
@@ -197,6 +202,7 @@
     <section id="vSuggest" hidden>
       <div class="sechead"><h3>Предложения</h3><button class="btn s" id="vConfirm" type="button" title="Потвърди всички предложения на тази снимка (C)"><svg class="icon" aria-hidden="true"><use href="#i-check-check"/></svg>Потвърди всички</button></div>
       <ul class="suggestions" id="vSuggestions"></ul>
+      <div id="vOther"></div>
       <p class="keys small muted"><kbd class="kbd">Y</kbd> да <kbd class="kbd">N</kbd> не <kbd class="kbd">C</kbd> да за всички</p>
     </section>
     <section class="vcopies" id="vCopies" aria-labelledby="vCopiesTitle" hidden>
@@ -238,15 +244,15 @@
         <h3>Откъде идват предложенията</h3>
         <label class="setting"><span class="name" id="l_auto_enabled">Разпознаване</span><span class="about" id="d_auto_enabled">Моделът търси думите от речника във всяка снимка. Работи само на този компютър.</span><input type="checkbox" id="s_auto_enabled" aria-labelledby="l_auto_enabled" aria-describedby="d_auto_enabled"></label>
         <label class="setting"><span class="name" id="l_learn_enabled">Учене от вашите тагове</span><span class="about" id="d_learn_enabled">Таг, сложен ръчно на поне 3 снимки, се предлага за много подобни снимки. Иска включено разпознаване.</span><input type="checkbox" id="s_learn_enabled" aria-labelledby="l_learn_enabled" aria-describedby="d_learn_enabled"></label>
-        <label class="setting"><span class="name" id="l_text_learn_enabled">Учене от текста</span><span class="about" id="d_text_learn_enabled">Таг, сложен ръчно на поне 3 прочетени документа, се предлага за документи с подобен текст.</span><input type="checkbox" id="s_text_learn_enabled" aria-labelledby="l_text_learn_enabled" aria-describedby="d_text_learn_enabled"></label>
+        <label class="setting"><span class="name" id="l_text_learn_enabled">Тагове на документите</span><span class="about" id="d_text_learn_enabled">По заглавието, по целия текст, по вашите тагове и по снимките от същите минути. Иска включено търсене по смисъл и различно според вида. Иначе се учи само от думите в текста.</span><input type="checkbox" id="s_text_learn_enabled" aria-labelledby="l_text_learn_enabled" aria-describedby="d_text_learn_enabled"></label>
         <label class="setting"><span class="name" id="l_folder_enabled">Имена на папки</span><span class="about" id="d_folder_enabled">Снимките в папка "Вила" получават предложение "вила".</span><input type="checkbox" id="s_folder_enabled" aria-labelledby="l_folder_enabled" aria-describedby="d_folder_enabled"></label>
         <label class="setting"><span class="name" id="l_by_kind_enabled">Различно според вида</span><span class="about" id="d_by_kind_enabled">Документите се тагват по текста, правилата и папката, а снимките по външния си вид. Другите, например картички, карти и екрани, се тагват и по двете. За модела почти всички листове си приличат и той предлага грешни тагове.</span><input type="checkbox" id="s_by_kind_enabled" aria-labelledby="l_by_kind_enabled" aria-describedby="d_by_kind_enabled"></label>
         <h3>Колко строго</h3>
         <div class="setting"><label class="name" for="s_vocab_threshold">Разпознаване</label><p class="about">Колко сигурен трябва да е моделът.</p><select class="field" id="s_vocab_threshold"><option value="0.03">Строго: по-малко, но по-точни</option><option value="0.01">Нормално</option><option value="0.003">Свободно: повече, но с грешки</option></select></div>
         <div class="setting"><label class="name" for="s_learn_similarity">Учене от вашите тагове</label><p class="about">Колко да си приличат снимките.</p><select class="field" id="s_learn_similarity"><option value="0.9">Строго: почти еднакви</option><option value="0.85">Нормално</option><option value="0.8">Свободно: и по-различни</option></select></div>
-        <div class="setting"><label class="name" for="s_text_learn_confidence">Учене от текста</label><p class="about">Най-ниската увереност, която се предлага.</p><select class="field" id="s_text_learn_confidence"><option value="0.7">70%: по-малко, но по-точни</option><option value="0.5">50%: нормално</option><option value="0.35">35%: повече, но с грешки</option></select></div>
+        <div class="setting"><label class="name" for="s_suggest_chance">Тагове на документите</label><p class="about">Най-малкият шанс тагът да е верен, за да се предложи.</p><select class="field" id="s_suggest_chance"><option value="0.6">60%: по-малко, но по-точни</option><option value="0.4">40%: нормално</option><option value="0.25">25%: повече, но с грешки</option></select></div>
         <div class="setting"><label class="name" for="s_max_auto_tags">Най-много тагове от речника</label><p class="about">За една снимка.</p><select class="field" id="s_max_auto_tags"><option value="3">3</option><option value="5">5</option><option value="8">8</option></select></div>
-        <details><summary>Как работи ученето от текста</summary><p>Три документа с таг "данъци вила" научават и другите данъчни документи за вилата. Думите от името на тага, които ги има в примерите, трябва да ги има и в текста. До предложението се вижда увереността, например 87%, и кои думи са общи.</p></details>
+        <details><summary>Как се предлагат тагове на документите</summary><p>За всеки документ и таг се събират няколко признака: дума в заглавието, близък смисъл, думи, общи с документите с този таг, и снимки от същите минути. От тях идва един шанс, измерен върху истински документи: от предложенията с 80% и повече са верни около 9 от 10. До всяко предложение пише кое го е решило. Колкото повече тагове потвърждавате и отхвърляте, толкова по-точни стават.</p></details>
       </div>
       <div role="tabpanel" id="panel_vocab" aria-labelledby="tab_vocab" data-panel="vocab" hidden>
         <p class="muted small">Думите, които моделът търси във всяка снимка. Описанието чете моделът. На английски ("a photo of ...") познава много по-точно.</p>
@@ -324,10 +330,10 @@
       <dl>
         <dt><span class="tag"><span class="main">вила</span></span></dt><dd>ваш или потвърден таг</dd>
         <dt><span class="tag suggest"><span class="main">вила <span class="n">87%</span></span></span></dt><dd>предложение на програмата; клик го потвърждава</dd>
-        <dt><span class="tag suggest"><span class="main">вила <span class="n low">52%</span></span></span></dt><dd>ниска увереност, под 65%</dd>
+        <dt><span class="tag suggest"><span class="main">вила <span class="n low">52%</span></span></span></dt><dd>несигурно предложение, за проверка</dd>
         <dt><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></dt><dd>маха тага и той не се предлага пак за тази снимка</dd>
       </dl>
-      <p class="small muted">Клик върху потвърдено предложение го връща за преглед.</p>
+      <p class="small muted">Процентът на документ е шансът тагът да е верен. "Сигурни" в "За преглед" са тези от 80% нагоре. Клик върху потвърдено предложение го връща за преглед.</p>
     </section>
     <section><h3>В галерията</h3>
       <dl>
