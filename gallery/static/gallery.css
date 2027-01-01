@@ -21,10 +21,15 @@
 .sechead h2, .sechead h3 { flex: 1; font-size: var(--t-s); }
 .sidebar .sechead { padding: 0 6px 0 10px; margin-top: var(--s4); }
 .sidebar .sechead .n { padding-right: 4px; }
-#folder li { display: flex; align-items: center; gap: 6px; padding: 3px 6px 3px 10px; min-height: 32px; }
+#folder .row1 { display: flex; align-items: center; gap: var(--s2); padding: 4px 6px 4px 10px; min-height: 34px; border-radius: var(--r-m); }
+#folder label { cursor: pointer; }
+#folder label:hover { background: var(--hover); }
+#folder label:has(:disabled), #folder :disabled { cursor: default; }
 #folder .grow { line-height: 1.25; }
 #folder .name, #folder .where { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #folder .where { font-size: var(--t-xs); color: var(--muted); }
+#folder .path { direction: rtl; text-align: left; }  /* cut in front: the end tells two phones apart */
+#folder .closed .name { color: var(--muted); }
 #folder .gone { color: var(--danger); font-size: var(--t-s); }
 #folder .n { color: var(--muted); font-size: var(--t-s); }
 .tagsec .fieldbox { margin: 2px 2px var(--s2); }

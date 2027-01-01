@@ -8,7 +8,7 @@ import time
 import traceback
 from pathlib import Path
 
-from . import backup, db, kinds, verify, words
+from . import autotag, backup, db, kinds, ocr, verify, words
 from .duplicates import Finder
 from .lang import joined, said, tr
 from .models import Models
@@ -34,6 +34,7 @@ class Session:
         self.models = tagger.models if tagger is not None else Models(self.db_path.parent / "models")
         self.ranker = Ranker(self.models)
         self.skipped: dict[str, int] = {}  # files the last scan did not take, by reason
+        self.checked = {"n": 0, "message": ""}  # n grows when the check after show() found something new to see
         self.backup_error = ""      # why the copy at the start was not made, for the user
         self.scan_lock = threading.Lock()
         self.stop = lambda: None    # ends the program; set by whoever runs the server
@@ -56,14 +57,74 @@ class Session:
 
     def choices(self, conn) -> dict:
         """What the start screen shows. `default` is what it has ticked: the folders chosen
-        last, or the biggest one that exists when there are none or all of them are gone."""
+        last, or the biggest one that exists when there are none or all of them are gone.
+        `waiting` is how many photos of a closed folder are not recognised or read yet; the
+        open ones are being worked on, and the status of that work tells how far it is."""
         folders = db.roots(conn)
+        settings = db.get_settings(conn)
+        for f in folders:
+            f["waiting"] = 0 if f["path"] in self.folders else self._waiting(conn, settings, f["path"])
         last = db.last_folders(conn)
         there = [f for f in folders if f["exists"]]
         default = [f["path"] for f in folders if f["path"] in last]
         if not any(f["path"] in last for f in there):
             default = [max(there, key=lambda f: f["count"])["path"]] if there else []
         return {"open": self.folders, "absent": self.absent, "last": last, "default": default, "folders": folders}
+
+    def _waiting(self, conn, settings: dict, folder: str) -> int:
+        if self.tagger is None or not self.tagger.ok:
+            return 0
+        ids = {r["id"] for r in autotag.pending(conn, self.tagger.model_name, folder)} if settings["auto_enabled"] == "1" else set()
+        if by := ocr.chosen(settings, self.models):
+            ids |= {r["id"] for r in ocr.pending(conn, settings, folder=folder, by=by)}
+        return len(ids)
+
+    def show(self, conn, paths: list[str]) -> None:
+        """Change which of the known folders are open. What is known about them is seen at
+        once, and the files are checked for changes in the background; `checked` tells of them."""
+        with self._lock:
+            paths = list(dict.fromkeys(paths))
+            known = {r["path"] for r in conn.execute("SELECT path FROM roots")}
+            if not paths:
+                raise ValueError(tr("Изберете папка"))
+            for path in paths:
+                if path not in known:
+                    raise ValueError(tr("Папката вече не е в списъка: {path}", path=path))
+                if path not in self.folders:
+                    db.check_folder(path)
+            self._cancel()
+            absent = [a for a in self.absent if a["path"] not in paths]
+            db.set_last_folders(conn, sorted({*paths, *(a["path"] for a in absent if a["path"] in known)}))
+            self._show(paths, absent)
+            if self.rescan:
+                self._give_up = threading.Event()
+                self._thread = threading.Thread(target=self._check, args=(self._give_up,), name="check", daemon=True)
+                self._thread.start()
+
+    def _check(self, give_up: threading.Event) -> None:
+        conn = None
+        try:
+            self._lock_scan(give_up)
+            try:
+                conn = db.connect(self.db_path)
+                stats = self._rescan(conn, give_up, careful=True)
+            finally:
+                self.scan_lock.release()
+            self.skipped = stats["skipped"]
+            new = any(stats[k] for k in ("added", "updated", "moved", "missing"))
+            if new:
+                self.finder.start(self.folders)
+                if self.tagger is not None:
+                    self.tagger.request(full=True)
+            if new or stats["away"]:
+                self.checked = {"n": self.checked["n"] + 1, "message": joined("\n", stats["away"])}
+        except db.ScanStopped:
+            pass
+        except Exception:
+            self.log(traceback.format_exc())
+        finally:
+            if conn is not None:
+                conn.close()
 
     def open(self, paths: str | list[str]) -> None:
         """Start opening a folder, or several together. Returns at once; `opening` tells how far it is."""
@@ -121,22 +182,24 @@ class Session:
         self.skipped = stats["skipped"]
         return stats
 
-    def _rescan(self, conn) -> dict:
-        nobody = threading.Event()  # a scan again is not given up
+    def _rescan(self, conn, give_up: threading.Event | None = None, careful: bool = False) -> dict:
+        """careful: nobody asked for it, so also a single folder without photos is left as it is."""
+        give_up = give_up or threading.Event()  # a scan that the user asked for is not given up
         there, lost = [], {}
         for f in self.folders:
             try:
                 db.check_folder(f)
-                if len(self.folders) > 1:
-                    self._count(f, nobody)  # one without photos may be the place of an unplugged disk, as in _open
+                if careful or len(self.folders) > 1:
+                    self._count(f, give_up)  # one without photos may be the place of an unplugged disk, as in _open
                 there.append(f)
             except ValueError as e:
                 lost[f] = said(e)
-        return {**db.scan_folders(conn, there, away=[*(a["path"] for a in self.absent), *lost]), "away": list(lost.values())}
+        return {**db.scan_folders(conn, there, stop=give_up, away=[*(a["path"] for a in self.absent), *lost]), "away": list(lost.values())}
 
     def forget(self, conn, path: str) -> None:
         """Take a folder off the list. The other open ones stay open; without any the
         start screen comes."""
+        self.cancel()  # a check that goes on would bring its photos back
         db.remove_root(conn, path)
         if path in self.folders:
             self._show([f for f in self.folders if f != path], self.absent)
@@ -211,10 +274,13 @@ class Session:
             raise ValueError(tr("В тази папка няма снимки: {path}", path=path))
         return total
 
-    def _scan(self, conn, paths: list[str], total: dict[str, int], away: list[str], give_up: threading.Event) -> None:
+    def _lock_scan(self, give_up: threading.Event) -> None:
         while not self.scan_lock.acquire(timeout=.2):
             if give_up.is_set():
                 raise db.ScanStopped
+
+    def _scan(self, conn, paths: list[str], total: dict[str, int], away: list[str], give_up: threading.Event) -> None:
+        self._lock_scan(give_up)
         try:
             self.opening = {**self.opening, "total": sum(total[p] for p in db.outermost(paths))}
             stats = db.scan_folders(conn, paths, lambda n: self.opening.update(done=n), every=50, stop=give_up, away=away)

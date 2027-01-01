@@ -1,6 +1,6 @@
 // The state of the automatic tagging in the background, asked from time to time.
 import { $, api, bytesText, language, number, plural, store, tr } from "/static/ui.js";
-import { foundDuplicates, loadTags, otherFolders, refreshLoaded, searchChanged, state } from "/static/gallery.js";
+import { filesChecked, foundDuplicates, loadTags, otherFolders, refreshLoaded, searchChanged, state } from "/static/gallery.js";
 import { renderViewerText, textDirty } from "/static/viewer.js";
 import { settingsStatus } from "/static/settings.js";
 
@@ -14,7 +14,7 @@ export const downloadText = ({ done, total }) => tr("Изтеглят се мо�
 export const finding = () => copies.working;
 let copies = { working: false };
 
-let timer, before = "", updated = 0, online = true;
+let timer, before = "", updated = 0, online = true, checked = null;
 export function pollSoon(ms) { clearTimeout(timer); timer = setTimeout(poll, ms); }
 
 const mb = (bytes) => Math.round(Math.min(bytes, 1.5e9) / 1e6);
@@ -34,8 +34,8 @@ export async function poll() {
   if (!$("app")) return;  // the program was closed from here
   let next = 10000;
   try {
-    const now = await api("/api/auto"), { status: st, ocr, folders, duplicates, kind_dropped: dropped, download, search } = now;
-    otherFolders(folders);
+    const was = state.folders, now = await api("/api/auto"), { status: st, ocr, folders, duplicates, kind_dropped: dropped, download, search } = now;
+    if (was === state.folders) otherFolders(folders);  // not when they were changed from here meanwhile
     // changed in another window; not under the hands of somebody who works here
     if (now.settings.language !== language && !textDirty() && !state.screen && !state.selected.size && !document.querySelector("dialog[open]")) return location.reload();
     setInfo(now); copies = duplicates;
@@ -57,6 +57,8 @@ export async function poll() {
       if (state.viewIndex >= 0 && !textDirty()) renderViewerText();
     }
     if (state.news != null && copies.news !== state.news) await foundDuplicates();
+    if (checked != null && checked !== now.checked.n) { checked = now.checked.n; await filesChecked(now.checked.message); }
+    checked = now.checked.n;
     searchChanged(search.texts);
     settingsStatus(changed);
     before = st.state; updated = st.updated;

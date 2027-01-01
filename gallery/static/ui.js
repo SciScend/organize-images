@@ -178,9 +178,9 @@ export const photos = (n) => plural(n, "{n} снимка|{n} снимки");
 export const nameOf = (path) => path.slice(path.lastIndexOf("/") + 1) || path;
 export const placeOf = (path) => path.slice(0, path.lastIndexOf("/")) || "/";
 // where a folder is, cut in front: the end is what tells two folders apart
-export function shortPlace(path) {
+export function shortPlace(path, most = 2) {
   const place = placeOf(path), parts = place.split("/").filter(Boolean);
-  return parts.length > 2 ? `.../${parts.slice(-2).join("/")}` : place;
+  return parts.length > most ? `.../${parts.slice(-most).join("/")}` : place;
 }
 // a message of the server may or may not end with a dot
 export const sentence = (text) => (/[.!?]$/.test(text) ? text : `${text}.`);
