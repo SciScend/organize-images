@@ -1,5 +1,5 @@
 // The gallery screen: list of photos, views, tags and folders at the side, selected photos.
-import { $, allButton, api, btn, busy, bytesText, chanceText, dialog, el, emptyState, fail, folderNames, icon, isLow, keepFocus, needle, note, number, percent, photos, plural, quoted, sentence, session, shortPlace, sourceText, splitTags, tag, toast, tr } from "/static/ui.js";
+import { $, allButton, api, btn, busy, bytesText, chanceText, dialog, el, emptyState, fail, icon, isLow, keepFocus, nameOf, needle, note, number, percent, photos, plural, quoted, sentence, session, shortPlace, sourceText, splitTags, tag, toast, tr } from "/static/ui.js";
 import { inThisLanguage } from "/static/lang.js";
 import { openViewer, renderViewer, renderViewerCopies, renderViewerKind, renderViewerTags, showInViewer, textDirty } from "/static/viewer.js";
 import { downloadText, finding, poll, pollSoon, searchInfo } from "/static/status.js";
@@ -150,7 +150,7 @@ export function renderCount() {
   else if (state.kind) showEmpty({ icon: NONE_OF_KIND[state.kind][0], title: NONE_OF_KIND[state.kind][1],
     text: (NONE_OF_KIND[state.kind][2] || "") + tr("Видът се познава автоматично, а от отворената снимка се сменя ръчно."), actions: [kinds] });
   else showEmpty({ icon: "images", title: several() ? tr("В папките няма снимки") : tr("В папката няма снимки"), text: tr("Сложете снимки там и пресканирайте, или отворете друга папка."),
-    actions: [btn({ label: tr("Пресканирай"), icon: "refresh-cw", onclick: () => $("rescan").click() }), btn({ label: changeLabel(), icon: "folder-open", onclick: changeFolder })] });
+    actions: [btn({ label: tr("Пресканирай"), icon: "refresh-cw", onclick: () => $("rescan").click() }), btn({ label: tr("Управление на папките"), icon: "folder-open", onclick: changeFolder })] });
 }
 function renderTitle() {
   const h = $("viewTitle"), like = !!state.like;
@@ -832,7 +832,7 @@ $("tags").addEventListener("keydown", (e) => {
 });
 $("tagFilter").addEventListener("keydown", (e) => { if (e.key === "ArrowDown" && currentTag) { e.preventDefault(); $("tags").querySelector("[tabindex='0']").focus(); } });
 
-// ---------------------------------------------------------------- the open folders at the side
+// ---------------------------------------------------------------- the folders at the side, the open ones are ticked
 function statsText(s) {
   const skipped = Object.values(s.skipped).reduce((a, b) => a + b, 0);
   const said = [s.added && tr("нови {n}", { n: number(s.added) }), s.updated && tr("променени {n}", { n: number(s.updated) }),
@@ -854,19 +854,53 @@ export async function loadRoots() {
     el("p", {}, several() ? tr("В папките има файлове, които галерията не показва. Те остават на мястото си.")
       : tr("В папката има файлове, които галерията не показва. Те остават на мястото си.")),
     el("ul", { className: "lines" }, skipped.map(([why, k]) => el("li", {}, el("span", { className: "a" }, why[0].toUpperCase() + why.slice(1)), el("span", { className: "c" }, number(k)))))] });
-  $("folderHead").textContent = several() ? tr("Папки") : tr("Папка");
-  $("rescan").title = several() ? tr("Пресканирай папките") : tr("Пресканирай папката");
-  $("rescan").setAttribute("aria-label", $("rescan").title);
-  $("changeText").textContent = changeLabel();
-  const open = data.folders.filter((f) => data.open.includes(f.path)), names = folderNames(open.map((f) => f.path));
-  $("folder").replaceChildren(...open.map((f, i) => el("li", { title: f.path },
-    el("div", { className: "grow" }, el("span", { className: "name" }, names[i]),
-      names.filter((n) => n === names[i]).length > 1 && el("span", { className: "where" }, shortPlace(f.path))),
-    f.exists ? el("span", { className: "n" }, number(f.count)) : el("span", { className: "gone" }, tr("липсва")))));
+  keepFocus($("folder"), () => $("folder").replaceChildren(...data.folders.map((f) => folderRow(f, data.open.includes(f.path), data.folders.length > 1))));
+  lastStays();
   renderAbsent(data);
 }
+function folderRow(f, open, choice) {
+  const box = choice && el("input", { type: "checkbox", checked: open, disabled: !open && !f.exists, value: f.path, "data-key": `folder:${f.path}`, onchange: () => showFolders(box) });
+  return el("li", { title: f.path, className: open ? "" : "closed" }, el(choice ? "label" : "div", { className: "row1" }, box,
+    el("span", { className: "grow" }, el("span", { className: "name" }, nameOf(f.path)), el("span", { className: "where path" }, el("bdi", { dir: "ltr" }, shortPlace(f.path, 3))),
+      f.waiting ? el("span", { className: "where" }, plural(f.waiting, "{n} чака обработка|{n} чакат обработка")) : null),
+    f.exists ? el("span", { className: "n" }, number(f.count)) : el("span", { className: "gone" }, tr("липсва"))));
+}
+// the gallery always shows something, so the only ticked folder keeps its tick
+function lastStays() {
+  const on = [...$("folder").querySelectorAll("input:checked")];
+  for (const b of $("folder").querySelectorAll("input:checked, input[data-last]")) {
+    const last = b.checked && on.length === 1;
+    if (last || b.dataset.last) b.disabled = last;
+    if (last) b.dataset.last = "1"; else delete b.dataset.last;
+    b.title = last ? tr("Поне една папка остава отворена") : "";
+  }
+}
+let asked = 0, showing = Promise.resolve();
+function showFolders(box) {
+  if (textDirty()) { box.checked = !box.checked; return toast(tr("Първо запазете текста")); }
+  const mine = ++asked, paths = [...$("folder").querySelectorAll("input:checked")].map((b) => b.value);
+  box.closest("li").classList.toggle("closed", !box.checked);
+  lastStays();
+  state.folders = null;  // unknown until the server answers, so that the change is not taken for one from another window
+  showing = showing.then(async () => {
+    if (mine !== asked) return;  // another tick came meanwhile, and it sends all of them
+    try { await api("/api/show", { paths }); } catch (e) { fail(e); }
+    if (mine !== asked) return;
+    state.folders = null;
+    clearSelection();
+    await loadRoots(); await loadTags();
+    await (state.like || state.suggest ? setView(state.view) : reload({ stay: true }));
+    window.dispatchEvent(new Event("tags-changed"));
+    pollSoon(1000);
+  }).catch(() => {});  // without a connection the red line says so, and everything is loaded when it is back
+}
+// The check of the files after a change of the folders found something.
+export async function filesChecked(message) {
+  if (message) toast(message, { ms: 7000 });
+  await loadRoots(); await loadTags();
+  await (state.viewIndex < 0 && !state.screen && !state.selected.size && !state.suggest ? reload({ stay: true }) : refreshLoaded());
+}
 const several = () => (state.folders || []).length > 1;
-const changeLabel = () => (several() ? tr("Смени папките") : tr("Смени папката"));
 // the folders that were chosen too, but could not be opened
 let dismissed = "", seenError = "";
 function renderAbsent({ open, absent }) {

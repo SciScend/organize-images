@@ -641,6 +641,30 @@ def gallery_side(w):
 
 
 @screen()
+def gallery_side_folders(w):
+    """One folder is closed from the side, without leaving the page, and has photos that wait.
+    The server only seems to close it, because the next screens need it open."""
+    boxes, closed = "#folder input:checked", []
+
+    def edit(d):
+        d["open"] = [p for p in d["open"] if p not in closed]
+        for f in d["folders"]:
+            f["waiting"] = 1234 if f["path"] in closed else 0
+    w.change("/api/start", edit)
+    w.say("/api/show", 200, {"ok": True})
+    w.change("/api/auto", lambda d: d.update(folders=[p for p in d["folders"] if p not in closed]))
+    w.go()
+    w.side()
+    w.p.evaluate("window.samePage = true")
+    n, box = w.p.locator(boxes).count(), w.p.locator(boxes).first
+    closed.append(box.get_attribute("value"))
+    with w.p.expect_response(re.compile("/api/images")):
+        box.click()
+    w.p.wait_for_selector("#folder .closed .where:nth-child(3)")
+    assert w.p.locator(boxes).count() == n - 1 and w.p.evaluate("window.samePage")
+
+
+@screen()
 def gallery_scrolled(w):
     w.go()
     w.p.evaluate("document.querySelector('#scroll').scrollTop = 1500")

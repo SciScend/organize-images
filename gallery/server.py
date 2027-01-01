@@ -407,7 +407,7 @@ def make_handler(db_path: Path, thumbs: Path, session: Session):
                     return self._json({"status": status, "settings": settings, "claude": verify.available()[0],
                                        "kind_dropped": int((conn.execute("SELECT value FROM settings WHERE key = 'by_kind_dropped'").fetchone() or ["0"])[0]),
                                        "ocr": ocr.status(conn, settings, session.scope, session.models),
-                                       "duplicates": session.finder.status, "folders": session.folders,
+                                       "duplicates": session.finder.status, "folders": session.folders, "checked": session.checked,
                                        "models": session.models.states(), "download": session.models.progress if session.models.getting else None,
                                        "search": {"ready": session.models.loaded(*SEARCH), "texts": meaning.ready(conn)}})
                 if url.path == "/api/ocr/estimate":
@@ -585,6 +585,15 @@ def make_handler(db_path: Path, thumbs: Path, session: Session):
                         return self._error(said(e))
                     kick(full=True)
                     return self._json({"ok": True, "root": root, "stats": stats})
+                if path == "/api/show":
+                    paths = body.get("paths")
+                    if not isinstance(paths, list) or not all(isinstance(p, str) for p in paths):
+                        raise Problem(tr("Невалидни данни"))
+                    try:
+                        session.show(conn, paths)
+                    except ValueError as e:
+                        return self._error(said(e))
+                    return self._json({"ok": True})
                 if path == "/api/roots/remove":
                     session.forget(conn, self._words(body, "path"))
                     kick(full=False)

@@ -36,12 +36,12 @@
       <button type="button" class="item" id="openTags"><svg class="icon" aria-hidden="true"><use href="#i-tags"/></svg><span class="grow">Управление на таговете</span></button>
     </nav>
     <section class="folders">
-      <div class="sechead"><h2 id="folderHead">Папка</h2>
-        <button class="btn quiet s only" id="rescan" type="button" title="Пресканирай папката" aria-label="Пресканирай папката"><svg class="icon" aria-hidden="true"><use href="#i-refresh-cw"/></svg></button>
+      <div class="sechead"><h2 id="folderHead">Папки</h2>
+        <button class="btn quiet s only" id="rescan" type="button" title="Пресканирай отворените папки" aria-label="Пресканирай отворените папки"><svg class="icon" aria-hidden="true"><use href="#i-refresh-cw"/></svg></button>
       </div>
-      <ul id="folder"></ul>
+      <ul id="folder" aria-labelledby="folderHead"></ul>
       <button type="button" class="item small" id="skipped" hidden></button>
-      <button type="button" class="item" id="changeFolder"><svg class="icon" aria-hidden="true"><use href="#i-folder-open"/></svg><span class="grow" id="changeText">Смени папката</span></button>
+      <button type="button" class="item" id="changeFolder"><svg class="icon" aria-hidden="true"><use href="#i-folder-open"/></svg><span class="grow">Управление на папките</span></button>
     </section>
     <section class="tagsec">
       <div class="sechead"><h2>Тагове</h2><span class="n" id="tagTotal"></span></div>

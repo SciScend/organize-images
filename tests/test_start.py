@@ -361,6 +361,56 @@ class SeveralFoldersTest(ServerCase):
             self.assertEqual(ask(self.url + "/api/scan", {})["stats"]["missing"], 0)
             self.assertEqual(self.get("/api/counts")["all"], len(want))
 
+    def show(self, *folders):
+        try:
+            ask(self.url + "/api/show", {"paths": [str(f) for f in folders]})
+        except urllib.error.HTTPError as e:
+            with e:
+                return json.loads(e.read())["error"]
+        self.session._thread.join(10)
+        return ""
+
+    def test_folders_are_ticked_without_opening_them_again(self):
+        self.know(self.a, self.b)
+        self.open(self.a)
+        make_img(self.b / "нова.jpg", "gray", (31, 30))
+        self.assertEqual(self.show(self.a, self.b), "")
+        got = self.get("/api/start")
+        self.assertEqual((got["open"], got["last"]), (sorted([str(self.a), str(self.b)]),) * 2)
+        self.assertEqual(self.names(), {"a1.jpg", "a2.jpg", "b1.jpg", "нова.jpg"})  # the new file was found in the background
+        self.assertEqual(self.get("/api/auto")["checked"], {"n": 1, "message": ""})
+        self.assertEqual(self.show(self.b), "")
+        self.assertEqual((self.names(), self.get("/api/start")["last"]), ({"b1.jpg", "нова.jpg"}, [str(self.b)]))
+        self.assertEqual(self.get("/api/auto")["checked"]["n"], 1)  # nothing new
+
+    def test_what_cannot_be_ticked(self):
+        self.know(self.a, self.b)
+        self.open(self.a)
+        os.rename(self.b, self.base / "изключен диск")
+        self.assertIn("не съществува", self.show(self.a, self.b))
+        self.assertIn("не е в списъка", self.show(self.c))
+        self.assertIn("Изберете папка", self.show())
+        self.assertEqual(self.get("/api/start")["open"], [str(self.a)])
+        self.b.mkdir()  # an empty mount point: the photos stay, and the page is told
+        self.assertEqual(self.show(self.b), "")
+        self.assertIn("няма снимки", self.get("/api/auto")["checked"]["message"])
+        self.assertEqual(self.names(), {"b1.jpg"})
+
+    def test_a_closed_folder_says_how_many_photos_wait(self):
+        from gallery import ocr
+
+        c = self.know(self.a, self.b)
+        self.open(self.b)
+        self.session.tagger = mock.Mock(ok=True, model_name="m", busy=False)
+        with mock.patch.object(ocr, "chosen", return_value=""):
+            waiting = lambda: {Path(f["path"]).name: f["waiting"] for f in self.session.choices(c)["folders"]}
+            self.assertEqual(waiting(), {"Вила": 2, "Море": 0})
+            with c:
+                c.execute("INSERT INTO embeddings(image_id, model, mtime, vec) SELECT id, 'm', mtime, x'' FROM images WHERE name = 'a1.jpg'")
+            self.assertEqual(waiting()["Вила"], 1)
+            db.set_settings(c, {"auto_enabled": "0"})
+            self.assertEqual(waiting()["Вила"], 0)
+
     def test_a_missing_folder_does_not_stop_the_others(self):
         self.open(self.a, self.b)
         self.tag("b1.jpg", "плаж")
