@@ -54,10 +54,10 @@ BOTH_AT = {"1440x900", "390x844"}  # a run of everything looks at the dark theme
 CYRILLIC = re.compile("[\u0400-\u04ff]")
 TEXT, EDGE = 4.5, 3.0  # the least contrast of texts and icons, and of field borders and focus (docs/ui-design.md)
 STATES_AT = "1440x900"  # here every kind of button is also measured under the pointer and with the focus
-TOUCHED = {"start-known", "start-choose-folder", "gallery", "search-groups", "search-no-models", "gallery-side", "view-review", "view-review-sure", "view-review-by-tag", "select-one", "tags", "tags-picked",
+TOUCHED = {"start-known", "start-choose-folder", "gallery", "search-groups", "search-no-models", "gallery-side", "view-kind-side", "view-review", "view-review-sure", "view-review-by-tag", "select-one", "tags", "tags-picked",
            "tag-photos", "viewer-many-tags", "text-to-check", "settings-suggestions", "settings-rules", "settings-search", "help-window"}  # enough for the size of every button
 ZOOM = "720x450"       # what is left of 1440x900 when the browser is zoomed to 200%
-ZOOMED = {"start-known", "gallery", "search-groups", "search-no-models", "gallery-side", "view-review", "view-review-sure", "view-review-by-tag", "select-all", "tags", "tags-picked", "tags-merge",
+ZOOMED = {"start-known", "gallery", "search-groups", "search-no-models", "gallery-side", "view-kind-side", "view-review", "view-review-sure", "view-review-by-tag", "select-all", "tags", "tags-picked", "tags-merge",
           "tag-photos", "viewer-long-text", "text-to-check", "settings-rules", "settings-data", "help-window"}
 BESIDE = 120           # px between two bars that run next to each other
 UNDER = 200            # px between two bars one under the other in the same column
@@ -491,6 +491,19 @@ class Walk:
         self.p.wait_for_function("n => document.querySelector(`#views [data-view='${n}']`).getAttribute('aria-current') === 'true'", arg=name)
         self.p.wait_for_selector("#grid .card, #empty:not([hidden])")
 
+    def kind(self, name: str):
+        self.side()
+        with self.p.expect_response(re.compile("/api/images")):
+            self.click(f'#kinds [data-kind="{name}"]')
+        self.p.wait_for_selector(f'#kinds [data-kind="{name}"][aria-pressed=true]', state="attached")
+        self.p.wait_for_selector("#grid:not([inert]) .card, #empty:not([hidden])")
+
+    def called(self, *names: str):
+        """The heading names the list: the kind, the view, or both."""
+        first, *rest = (say(tr(n), self.language) for n in names)
+        want, now = " - ".join([first, *(n.lower() for n in rest)]), self.p.inner_text("#viewTitle")
+        assert now == want, f"the heading is {now!r} and not {want!r}"
+
     def search(self, words: str):
         self.typed += [words, *words.split()]
         with self.p.expect_response(re.compile("/api/images")):
@@ -901,7 +914,7 @@ def view_review_to_check(w):
 def view_review_none_sure(w):
     w.go()
     w.view("review")
-    w.click("#kinds [data-kind=photo]")
+    w.kind("photo")
     w.click("#chance [data-chance=sure]")
     w.p.wait_for_selector("#empty:not([hidden])")
 
@@ -970,17 +983,51 @@ def view_duplicates(w):
 @screen()
 def view_documents(w):
     w.go()
-    with w.p.expect_response(re.compile("/api/images")):
-        w.click('#kinds [data-kind="document"]')
+    w.kind("document")
     w.p.wait_for_selector("#grid .card")
+    w.called("Документи")
+
+
+@screen()
+def view_kind_and_view(w):
+    """Both are in the heading, whichever was chosen first, and the side says what its numbers are of."""
+    w.go()
+    w.called("Всичко")
+    w.view("untagged")
+    w.called("Без тагове")
+    w.kind("document")
+    w.called("Документи", "Без тагове")
+    w.view("check_text")
+    w.called("Документи", "Текст за проверка")
+    w.p.wait_for_function(f"() => {w.has('#viewsHead', 'Документи')}")
+
+
+@screen()
+def view_kind_side(w):
+    w.go()
+    w.kind("other")
+    w.called("Други")
+    w.side()
+
+
+@screen()
+def view_kind_in_drawer(w):
+    """On a phone the choice closes the drawer, and only the heading says what is chosen."""
+    w.p.set_viewport_size({"width": 390, "height": 844})
+    w.go()
+    for name, words in (("other", "Други"), ("other", "Други"), ("document", "Документи")):  # also the one that is chosen already
+        w.kind(name)
+        w.p.wait_for_selector("#sidebar", state="hidden")
+        assert w.p.evaluate("!document.querySelector('#content').inert && document.querySelector('#shade').hidden"), "the photos are still behind the drawer"
+        w.called(words)
 
 
 @screen()
 def view_others_none(w):
     w.go()
-    with w.p.expect_response(re.compile("/api/images")):
-        w.click('#kinds [data-kind="other"]')
+    w.kind("other")
     w.view("untagged")
+    w.called("Други", "Без тагове")
 
 
 @screen()
@@ -990,6 +1037,22 @@ def view_similar(w):
     w.click("#vLike")
     w.p.wait_for_selector("#likeStop:not([hidden])")
     w.p.wait_for_selector("#grid .card")
+
+
+@screen()
+def view_similar_back(w):
+    """The way back calls the list by the same name as the heading did."""
+    w.go()
+    w.kind("document")
+    w.view("review")
+    name = w.p.inner_text("#viewTitle")
+    w.click(".card .open")
+    w.click("#vLike")
+    w.p.wait_for_selector("#likeStop:not([hidden])")
+    assert f'"{name}"' in w.p.get_attribute("#likeStop", "aria-label"), "the way back has another name"
+    similar = w.p.inner_text("#viewTitle")
+    w.kind("photo")
+    assert w.p.inner_text("#viewTitle") == similar, "a kind took the name of the similar photos"
 
 
 @screen()
@@ -1027,6 +1090,18 @@ def select_all_tags(w):
 def tags(w):
     w.go()
     w.tags()
+
+
+@screen()
+def tags_to_kind(w):
+    """A kind chosen in the side leaves the tags for the photos, also when it is the one that was chosen."""
+    w.go()
+    for name, words in (("", "Всичко"), ("document", "Документи"), ("document", "Документи")):
+        w.tags()
+        w.kind(name)
+        w.p.wait_for_selector("#tagPane", state="hidden")
+        assert w.p.locator("#grid .card").first.is_visible(), "the photos are not seen"
+        w.called(words)
 
 
 @screen()

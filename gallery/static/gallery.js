@@ -24,8 +24,10 @@ export const state = {
 let typing;                  // the pause before what is written is searched
 const cards = new Map();     // photo id -> its element, only for the photos near the visible part
 const expanded = new Set();  // photos that show all their tags
-const VIEWS = { "": tr("Всички снимки"), untagged: tr("Без тагове"), review: tr("За преглед"), check_text: tr("Текст за проверка"), duplicates: tr("Дублирани") };
+const VIEWS = { "": tr("Всичко"), untagged: tr("Без тагове"), review: tr("За преглед"), check_text: tr("Текст за проверка"), duplicates: tr("Дублирани") };
 const KIND = { photo: tr("Снимки"), document: tr("Документи"), other: tr("Други") };
+// what a list is called over the photos and in "back to": "Други", "Без тагове", "Други - без тагове"
+const listName = ({ view, kind }) => (!kind ? VIEWS[view] : !view ? KIND[kind] : `${KIND[kind]} - ${VIEWS[view].toLowerCase()}`);
 const NONE_OF_KIND = { photo: ["image", tr("Тук няма обикновени снимки")], document: ["file-text", tr("Тук няма документи")],
   other: ["shapes", tr("Тук няма други изображения"), `${tr("Тук идват картички, плакати, карти, схеми и екрани с малко текст.")} `] };
 
@@ -152,7 +154,7 @@ export function renderCount() {
 }
 function renderTitle() {
   const h = $("viewTitle"), like = !!state.like;
-  h.textContent = like ? tr("Подобни на {name}", { name: state.like.name }) : !state.view && state.kind ? KIND[state.kind] : VIEWS[state.view];
+  h.textContent = like ? tr("Подобни на {name}", { name: state.like.name }) : listName(state);
   h.title = like ? h.textContent : "";  // a long name is cut
   h.parentNode.classList.toggle("like", like);
   $("likeStop").hidden = !like;
@@ -245,12 +247,17 @@ function chooseKind(kind) {
   state.kind = kind;
   loadTags().catch(() => {});
 }
-export function setKind(kind) { chooseKind(kind); return reload(); }
+function setKind(kind) {
+  if (state.screen) showScreen("");
+  chooseKind(kind);
+  renderViews(); closeSide();
+  return reload();
+}
 function setChance(chance) { state.chance = chance; syncSelection(); return reload(); }
 
 // ---------------------------------------------------------------- the similar photos, and back
 const listNow = () => ({ view: state.view, kind: state.kind, q: $("q").value, how: state.how, chance: state.chance });
-const backText = () => (state.before.q ? tr("Обратно към търсенето") : tr('Обратно към "{view}"', { view: !state.before.view && state.before.kind ? KIND[state.before.kind] : VIEWS[state.before.view] }));
+const backText = () => (state.before.q ? tr("Обратно към търсенето") : tr('Обратно към "{view}"', { view: listName(state.before) }));
 export async function showSimilar(it) {
   state.before = state.like ? state.before : { ...listNow(), id: it.id };
   $("q").value = "";
@@ -310,6 +317,8 @@ function renderByTag() {
 export function search(q) { $("q").value = q; return reload(); }
 function renderViews() {
   renderByTag();
+  document.querySelectorAll("#kinds button").forEach((b) => b.setAttribute("aria-pressed", b.dataset.kind === state.kind));
+  $("viewsHead").textContent = state.kind ? tr('В "{kind}"', { kind: KIND[state.kind] }) : tr("Изгледи");  // the numbers under it are only of this kind
   document.querySelectorAll("#views [data-view]").forEach((b) => b.setAttribute("aria-current", !state.screen && b.dataset.view === state.view));
   $("openTags").setAttribute("aria-current", state.screen === "tags");
   renderTitle();
@@ -777,7 +786,6 @@ export async function loadTags() {
   if (asked !== state.kind) return;  // another choice came meanwhile
   state.tags = tags; state.counts = counts;
   document.querySelectorAll("#kinds [data-n]").forEach((s) => { s.textContent = number(kinds[s.dataset.n]); });
-  document.querySelectorAll("#kinds button").forEach((b) => b.setAttribute("aria-pressed", b.dataset.kind === state.kind));
   $("tagList").replaceChildren(...tags.map((t) => el("option", { value: t.name })));
   $("searchTags").replaceChildren(...tags.map((t) => el("option", { value: needle(t.name), label: t.name })));
   renderTagList(); renderViews();

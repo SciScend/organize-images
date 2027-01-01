@@ -20,8 +20,15 @@
       <button class="btn quiet only" id="sideClose" type="button" title="Затвори менюто" aria-label="Затвори менюто"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
     </div>
     <div class="sidescroll">
+    <div id="kinds" role="group" aria-label="Кои да се виждат">
+      <button type="button" class="item" data-kind="" aria-pressed="true"><span class="grow">Всички</span><span class="n" data-n="all"></span></button>
+      <button type="button" class="item" data-kind="photo" aria-pressed="false"><span class="grow">Снимки</span><span class="n" data-n="photo"></span></button>
+      <button type="button" class="item" data-kind="document" aria-pressed="false"><span class="grow">Документи</span><span class="n" data-n="document"></span></button>
+      <button type="button" class="item" data-kind="other" aria-pressed="false"><span class="grow">Други</span><span class="n" data-n="other"></span></button>
+    </div>
     <nav id="views" aria-label="Изгледи">
-      <button type="button" class="item" data-view=""><svg class="icon" aria-hidden="true"><use href="#i-images"/></svg><span class="grow">Всички снимки</span><span class="n" data-count="all"></span></button>
+      <div class="sechead"><h2 id="viewsHead">Изгледи</h2></div>
+      <button type="button" class="item" data-view=""><svg class="icon" aria-hidden="true"><use href="#i-images"/></svg><span class="grow">Всичко</span><span class="n" data-count="all"></span></button>
       <button type="button" class="item" data-view="untagged"><svg class="icon" aria-hidden="true"><use href="#i-tag"/></svg><span class="grow">Без тагове</span><span class="n" data-count="untagged"></span></button>
       <button type="button" class="item" data-view="review"><svg class="icon" aria-hidden="true"><use href="#i-list-checks"/></svg><span class="grow">За преглед</span><span class="n" data-count="review"></span></button>
       <button type="button" class="item" data-view="check_text"><svg class="icon" aria-hidden="true"><use href="#i-file-text"/></svg><span class="grow">Текст за проверка</span><span class="n" data-count="check_text"></span></button>
@@ -66,15 +73,9 @@
         <button class="btn quiet s only" id="qClear" type="button" title="Изчисти търсенето" aria-label="Изчисти търсенето" hidden><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
         <button class="btn quiet s only" id="qHelp" type="button" title="Как се търси (?)" aria-label="Как се търси"><svg class="icon" aria-hidden="true"><use href="#i-circle-question-mark"/></svg></button>
       </div>
-      <div class="segment" id="kinds" role="group" aria-label="Кои да се виждат">
-        <button type="button" data-kind="" aria-pressed="true">Всички <span class="n" data-n="all"></span></button>
-        <button type="button" data-kind="photo" aria-pressed="false">Снимки <span class="n" data-n="photo"></span></button>
-        <button type="button" data-kind="document" aria-pressed="false">Документи <span class="n" data-n="document"></span></button>
-        <button type="button" data-kind="other" aria-pressed="false">Други <span class="n" data-n="other"></span></button>
-      </div>
     </div>
     <div class="viewhead">
-      <div class="titles"><h1 id="viewTitle">Всички снимки</h1><button class="btn quiet only s" id="likeStop" type="button" hidden><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button><span class="muted" id="count" role="status"></span></div>
+      <div class="titles"><h1 id="viewTitle">Всичко</h1><button class="btn quiet only s" id="likeStop" type="button" hidden><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button><span class="muted" id="count" role="status"></span></div>
       <div class="segment" id="chance" role="group" aria-label="Кои предложения" hidden>
         <button type="button" data-chance="" title="Всички предложения">Всички <span class="n" data-count="review"></span></button>
         <button type="button" data-chance="sure" title="Предложенията с шанс поне 80% и таговете от прочетен документ. От 10 са верни 9">Сигурни <span class="n" data-count="sure"></span></button>
