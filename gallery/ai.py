@@ -14,6 +14,8 @@ from contextlib import contextmanager
 import numpy as np
 from PIL import Image, ImageOps
 
+from .lang import tr
+
 DEFAULT_MODEL = "google/siglip2-base-patch16-224"
 DOWNLOAD_SIZE = 1_500_000_000  # bytes, about
 
@@ -41,8 +43,7 @@ class ImageModel:
                     self.model = AutoModel.from_pretrained(name, cache_dir=cache_dir)
                     self.processor = AutoProcessor.from_pretrained(name, cache_dir=cache_dir)
                 except OSError as e:
-                    raise NoModel("Моделът за разпознаване не може да се изтегли. Нужни са интернет и около "
-                                  "1,5 GB място. После опитайте отново.") from e
+                    raise NoModel(tr("Моделът за разпознаване не може да се изтегли. Нужни са интернет и около 1,5 GB място. После опитайте отново.")) from e
         self.model.eval()
         self.scale = float(self.model.logit_scale.detach().exp())
         self.bias = float(self.model.logit_bias.detach())
@@ -172,6 +173,6 @@ def available() -> tuple[bool, str]:
     # only looked for: importing them takes seconds, and the window must open at once
     for name in ("torch", "transformers"):
         if importlib.util.find_spec(name) is None:
-            return False, f"Липсва библиотека за автоматично тагване: {name}"
+            return False, tr("Липсва библиотека за автоматично тагване: {name}", name=name)
     return True, ""
 

@@ -19,9 +19,11 @@ import zipfile
 from datetime import datetime
 from pathlib import Path
 
+from .lang import say, tr
+
 KEEP_LAST = 7    # the newest automatic copies
 KEEP_DAYS = 14   # and the newest one of each of the last days with a copy
-REASONS = {"auto": "Автоматично", "hand": "Направено от вас", "restore": "Преди връщане", "update": "Преди обновяване"}
+REASONS = {"auto": tr("Автоматично"), "hand": tr("Направено от вас"), "restore": tr("Преди връщане"), "update": tr("Преди обновяване")}
 _NAME = re.compile(r"^.+-(\d{8}-\d{6})(?:-\d+)?-(auto|hand|restore|update)\.db$")
 
 
@@ -49,7 +51,7 @@ def _copy(conn: sqlite3.Connection, dest: Path) -> Path:
             conn.backup(out)
             out.execute("PRAGMA journal_mode = DELETE")  # one file, nothing beside it
             if (why := out.execute("PRAGMA quick_check").fetchone()[0]) != "ok":
-                raise sqlite3.DatabaseError(f"копието е повредено: {why}")
+                raise sqlite3.DatabaseError(tr("копието е повредено: {why}", why=why))
         finally:
             out.close()
         os.replace(tmp, dest)
@@ -150,10 +152,11 @@ def restore(db_path: str | os.PathLike, name: str) -> Path:
 
     chosen = next((c for c in copies(db_path) if c["name"] == name), None)
     if chosen is None:
-        raise ValueError("Няма такова копие")
+        raise ValueError(tr("Няма такова копие"))
     conn = db.connect(db_path)
     try:
         saved = make(conn, db_path, "restore")
+        language = db.get_settings(conn)["language"]
         src = sqlite3.connect(f"{Path(chosen['path']).as_uri()}?immutable=1", uri=True)
         try:
             src.backup(conn)
@@ -161,6 +164,8 @@ def restore(db_path: str | os.PathLike, name: str) -> Path:
             src.close()
         # a copy made by an older version; it is itself the safety copy
         db.upgrade(conn, db_path, copy=False)
+        if language != db.get_settings(conn)["language"]:  # whoever reads the page now must be able to read it afterwards
+            db.set_settings(conn, {"language": language})
         conn.execute("PRAGMA journal_mode = WAL")
     finally:
         conn.close()
@@ -207,7 +212,7 @@ def export(conn: sqlite3.Connection) -> bytes:
             "images": images, "rules": ocr.rules(conn, with_counts=False), "vocabulary": db.vocab(conn), "settings": db.get_settings(conn)}
     box = io.BytesIO()
     with zipfile.ZipFile(box, "w", zipfile.ZIP_DEFLATED) as z:
-        z.writestr("README.txt", README.format(now=f"{now:%Y-%m-%d %H:%M}"))
+        z.writestr("README.txt", say(tr(README, now=f"{now:%Y-%m-%d %H:%M}"), data["settings"]["language"]))
         z.writestr("tags.csv", "\ufeff" + table.getvalue())  # the mark tells spreadsheets that this is UTF-8
         z.writestr("gallery.json", json.dumps(data, ensure_ascii=False, indent=1))
         root = ocr.texts_root(conn)

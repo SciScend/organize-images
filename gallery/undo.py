@@ -12,6 +12,7 @@ import sqlite3
 import threading
 
 from . import db
+from .lang import tr
 
 DEPTH = 30
 _PART = 5000  # ids in one query
@@ -84,10 +85,10 @@ class Undo:
         """Take back the newest action. With step_id, only if it is that one."""
         with self._lock:
             if not self._stack:
-                raise ValueError("Няма какво да се отмени")
+                raise ValueError(tr("Няма какво да се отмени"))
             step = self._stack[-1]
             if step_id is not None and step["id"] != step_id:
-                raise ValueError("Това вече не може да се отмени, защото след него има друго действие")
+                raise ValueError(tr("Това вече не може да се отмени, защото след него има друго действие"))
             with conn:
                 self._put_back(conn, step)
             self._stack.pop()

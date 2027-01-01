@@ -21,6 +21,7 @@ from typing import NamedTuple
 import numpy as np
 
 from . import db, meaning, ocr, words
+from .lang import tr
 from .models import SEARCH, Models
 from .vocabulary import DOCUMENT_TYPES, DOCUMENT_WORDS
 
@@ -305,9 +306,9 @@ class Numbers:
     def why(self, n: int, k: int, least: float) -> str:
         """In words, what speaks most for this tag."""
         if self.names[k] in SHOT_TAGS:
-            return "по името на файла"
+            return tr("по името на файла")
         if self.alone[n, k] < least:
-            return "по другите страници на документа"
+            return tr("по другите страници на документа")
         x = self.values[n, k]
         beside, like, _, text, seen, spoken, title, _, both = x * WEIGHTS
         nothing = float(_odds(np.zeros(1))[0])  # what `learned` is when no example is like it
@@ -315,8 +316,8 @@ class Numbers:
         parts = {"beside": beside, "like": like - WEIGHTS[1] * nothing, "said": spoken + title + max(0.0, both - x[5] * WEIGHTS[8] * nothing), "text": text, "look": seen}
         best = max(parts, key=parts.get)
         if best == "said" and said:
-            return f"в {'заглавието' if title else 'текста'} има {', '.join(f'„{w}“' for w in said[:3])}"
-        return {"beside": "на снимки от същите минути", "text": "по смисъла на текста", "look": "по вида"}.get(best, "прилича на документи с този таг")
+            return tr("в заглавието има {words}" if title else "в текста има {words}", words=", ".join(f"„{w}“" for w in said[:3]))
+        return {"beside": tr("на снимки от същите минути"), "text": tr("по смисъла на текста"), "look": tr("по вида")}.get(best, tr("прилича на документи с този таг"))
 
 
 def _is_shot(path: str) -> bool:
@@ -337,5 +338,5 @@ def suggestions(conn: sqlite3.Connection, models: Models | None, look: str, leas
             out[numbers.ids[n], numbers.names[k]] = Suggestion(round(float(chance[n, k]), 3), numbers.why(n, k, least))
     for i, path in conn.execute("SELECT id, path FROM images WHERE missing = 0 AND kind = 'photo'"):  # the name of the file is true for these too
         if _is_shot(path):
-            out.update({(i, t): Suggestion(SHOT_CHANCE, "по името на файла") for t in SHOT_TAGS & set(numbers.names)})
+            out.update({(i, t): Suggestion(SHOT_CHANCE, tr("по името на файла")) for t in SHOT_TAGS & set(numbers.names)})
     return out

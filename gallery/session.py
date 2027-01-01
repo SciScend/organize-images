@@ -10,6 +10,7 @@ from pathlib import Path
 
 from . import backup, db, kinds, verify, words
 from .duplicates import Finder
+from .lang import joined, said, tr
 from .models import Models
 from .ranker import Ranker
 from .undo import Undo
@@ -69,7 +70,7 @@ class Session:
         with self._lock:
             self._cancel()
             paths = [paths] if isinstance(paths, str) else list(dict.fromkeys(paths))
-            name = (Path(paths[0]).name or paths[0]) if len(paths) == 1 else f"{len(paths)} папки"
+            name = (Path(paths[0]).name or paths[0]) if len(paths) == 1 else tr("{n} папка|{n} папки", n=len(paths))
             self.opening = {"state": "scanning", "paths": paths, "name": name, "done": 0, "total": None}
             self._give_up = threading.Event()
             self._thread = threading.Thread(target=self._open, args=(paths, self._give_up), name="open", daemon=True)
@@ -89,7 +90,7 @@ class Session:
     def restore(self, name: str) -> None:
         """Go back to a safety copy. All background work stands still meanwhile."""
         if verify.running():
-            raise ValueError("Изчакайте да свърши проверката с Opus")
+            raise ValueError(tr("Изчакайте да свърши проверката с Opus"))
         self.cancel()
         with self.scan_lock, (self.tagger.paused() if self.tagger is not None else contextlib.nullcontext()):
             self.finder.stop()
@@ -116,7 +117,7 @@ class Session:
             stats = self._rescan(conn)
         self.finder.start(self.folders)
         if len(stats["away"]) == len(self.folders):
-            raise ValueError("\n".join(stats["away"]))
+            raise ValueError(joined("\n", stats["away"]))
         self.skipped = stats["skipped"]
         return stats
 
@@ -130,7 +131,7 @@ class Session:
                     self._count(f, nobody)  # one without photos may be the place of an unplugged disk, as in _open
                 there.append(f)
             except ValueError as e:
-                lost[f] = str(e)
+                lost[f] = said(e)
         return {**db.scan_folders(conn, there, away=[*(a["path"] for a in self.absent), *lost]), "away": list(lost.values())}
 
     def forget(self, conn, path: str) -> None:
@@ -169,7 +170,7 @@ class Session:
                         new.append(path)
                     there.append(path)
                 except ValueError as e:
-                    absent.append({"path": path, "message": str(e)})
+                    absent.append({"path": path, "message": said(e)})
             if new:
                 self._scan(conn, new, total, [a["path"] for a in absent], give_up)
             if give_up.is_set():  # it came while the last photo was read
@@ -177,9 +178,9 @@ class Session:
             for path in new:
                 if not db.view_counts(conn, path)["all"]:
                     there.remove(path)
-                    absent.append({"path": path, "message": f"Снимките в тази папка не могат да се прочетат: {path}"})
+                    absent.append({"path": path, "message": tr("Снимките в тази папка не могат да се прочетат: {path}", path=path)})
             if not there:
-                raise ValueError("\n".join(a["message"] for a in absent))
+                raise ValueError(joined("\n", (a["message"] for a in absent)))
             # a new folder that did not open is not remembered; a known one is, it may be on a disk that comes back
             for path in [p for p in added if p not in there]:
                 self._forget(conn, [path])
@@ -195,7 +196,7 @@ class Session:
             self._forget(conn, added)
             if not isinstance(e, ValueError):
                 self.log(traceback.format_exc())
-            message = str(e) if isinstance(e, ValueError) else f"Нещо се обърка: {e}"
+            message = said(e) if isinstance(e, ValueError) else tr("Нещо се обърка: {why}", why=said(e))
             self.opening = {**self.opening, "state": "error", "message": message}
         finally:
             if conn is not None:
@@ -207,7 +208,7 @@ class Session:
         its photos must not be marked as deleted."""
         total = db.count_files(path, give_up)
         if not total:
-            raise ValueError(f"В тази папка няма снимки: {path}")
+            raise ValueError(tr("В тази папка няма снимки: {path}", path=path))
         return total
 
     def _scan(self, conn, paths: list[str], total: dict[str, int], away: list[str], give_up: threading.Event) -> None:

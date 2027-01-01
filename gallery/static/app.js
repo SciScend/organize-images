@@ -4,7 +4,7 @@ import { clearSelection, closeSide, loadRoots, loadTags, refreshAll, reload, res
 import { loadAgain, viewerKey } from "/static/viewer.js";
 import { onConnection, poll } from "/static/status.js";
 import { quit } from "/static/program.js";
-import { openSettings } from "/static/settings.js";
+import { afterLanguage, openSettings } from "/static/settings.js";
 import { tagsBack, tagsFind } from "/static/tags.js";
 
 function openHelp() { closeSide(); $("help").showModal(); }
@@ -41,5 +41,5 @@ async function start() {
 }
 onConnection(() => { loadAgain(); return (state.items.length ? Promise.all([loadRoots(), loadTags()]) : refreshAll()).catch(() => {}); });
 await start();
-if (matchMedia("(pointer: fine)").matches) $("q").focus();
+if (!(await afterLanguage()) && matchMedia("(pointer: fine)").matches) $("q").focus();
 poll();
