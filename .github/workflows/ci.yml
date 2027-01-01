@@ -10,7 +10,7 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # OCR tests need Tesseract with Bulgarian; the model test is skipped
       # when SigLIP 2 is not downloaded, as on a fresh runner.
@@ -19,7 +19,7 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y -q tesseract-ocr tesseract-ocr-bul fonts-dejavu-core
 
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           enable-cache: true
 
